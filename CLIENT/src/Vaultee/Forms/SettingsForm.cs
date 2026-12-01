@@ -1,0 +1,139 @@
+using System.Security.Cryptography.X509Certificates;
+using Vaultee.Core.Certificates;
+using Vaultee.Services;
+
+namespace Vaultee.Forms;
+public sealed class SettingsForm : Form
+{
+    public SettingsForm(AppController controller) : this(controller, LoginHelper.SetLaunchAtLogin)
+    {
+    }
+
+    internal SettingsForm(AppController controller, Action<bool> setLaunchAtLogin)
+    {
+        FormAppearance.Initialize(this);
+        Text = "Certificates and preferences";
+        ClientSize = new Size(656, 560);
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            AutoScroll = true,
+            Padding = new Padding(24, 12, 24, 20)
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 235));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        grid.RowCount = 9;
+        for (int row = 0; row < 9; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(grid);
+        FormAppearance.Heading(this, "Certificates & preferences", "Choose your vault certificates and how Vaultee locks.");
+        var certificates = controller.AvailableCertificates();
+        ComboBox Pick(string label, string? selected, Func<X509Certificate2, bool> filter)
+        {
+            var box = new ComboBox
+            {
+                AccessibleName = label,
+                Dock = DockStyle.Fill,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                DisplayMember = "Text",
+                ValueMember = "Id"
+            };
+            box.Items.Add(new Item("None", null));
+            foreach (var cert in certificates)
+                if (filter(cert))
+                {
+                    box.Items.Add(new Item(CertificateSelector.DisplayName(cert), cert.Thumbprint));
+                }
+
+            box.SelectedIndex = 0;
+            for (int i = 0; i < box.Items.Count; i++)
+                if (((Item)box.Items[i]!).Id == selected)
+                    box.SelectedIndex = i;
+            grid.Controls.Add(new Label { Text = label, AutoSize = true });
+            grid.Controls.Add(box);
+            return box;
+        }
+
+        var enc = Pick("Encryption", controller.Settings.EncThumbprint, CertificateSelector.IsEncryptionCandidate);
+        var sign = Pick("Signing / import trust", controller.Settings.SignThumbprint, CertificateSelector.IsSigningCandidate);
+        var recovery = Pick("Recovery (optional)", controller.Settings.RecoveryThumbprint, CertificateSelector.IsEncryptionCandidate);
+        var ttl = new NumericUpDown
+        {
+            Name = "PinCacheMinutes",
+            Minimum = 0,
+            Maximum = 120,
+            Value = controller.Settings.EffectivePinCacheMinutes()
+        };
+        grid.Controls.Add(new Label { Text = "PIN cache minutes", AutoSize = true });
+        grid.Controls.Add(ttl);
+        var idle = new NumericUpDown { Name = "IdleLockMinutes", Minimum = 1, Maximum = 120, Value = controller.Settings.EffectiveIdleLockMinutes() };
+        grid.Controls.Add(new Label { Text = "Lock after idle minutes", AutoSize = true });
+        grid.Controls.Add(idle);
+        var maxAge = new NumericUpDown
+        {
+            Name = "PasswordMaxAgeDays",
+            AccessibleName = "Password change limit (days)",
+            Minimum = 1,
+            Maximum = 3650,
+            Value = controller.Settings.EffectivePasswordMaxAgeDays()
+        };
+        grid.Controls.Add(new Label { Text = "Password change limit (days)", AutoSize = true });
+        grid.Controls.Add(maxAge);
+        var reveal = new NumericUpDown
+        {
+            Name = "PasswordRevealSeconds",
+            AccessibleName = "Show password timeout (seconds)",
+            Minimum = 1,
+            Maximum = 300,
+            Value = controller.Settings.EffectivePasswordRevealSeconds()
+        };
+        grid.Controls.Add(new Label { Text = "Show password timeout (seconds)", AutoSize = true });
+        grid.Controls.Add(reveal);
+        var launch = new CheckBox
+        {
+            Text = "Launch at Windows login",
+            Checked = controller.Settings.LaunchAtLogin,
+            AutoSize = true
+        };
+        grid.Controls.Add(launch, 0, 7);
+        grid.SetColumnSpan(launch, 2);
+        var save = new Button
+        {
+            Text = "Save",
+            AutoSize = true
+        };
+        var actions = FormAppearance.Actions();
+        actions.Controls.Add(new Button { Text = "Cancel", DialogResult = DialogResult.Cancel });
+        actions.Controls.Add(save);
+        grid.Controls.Add(actions, 0, 8);
+        grid.SetColumnSpan(actions, 2);
+        save.Click += (_, _) =>
+        {
+            if (((Item)enc.SelectedItem!).Id is null || ((Item)sign.SelectedItem!).Id is null)
+            {
+                MessageBox.Show(this, "Select encryption and signing certificates.");
+                return;
+            }
+
+            controller.Settings.EncThumbprint = ((Item)enc.SelectedItem!).Id;
+            controller.Settings.SignThumbprint = ((Item)sign.SelectedItem!).Id;
+            controller.Settings.RecoveryThumbprint = ((Item)recovery.SelectedItem!).Id;
+            controller.Settings.PinCacheMinutes = (int)ttl.Value;
+            controller.Settings.IdleLockMinutes = (int)idle.Value;
+            controller.Settings.PasswordMaxAgeDays = (int)maxAge.Value;
+            controller.Settings.PasswordRevealSeconds = (int)reveal.Value;
+            controller.ReloadCertificates();
+            if (launch.Checked != controller.Settings.LaunchAtLogin)
+                setLaunchAtLogin(launch.Checked);
+            controller.Settings.LaunchAtLogin = launch.Checked;
+            controller.SaveSettings();
+            DialogResult = DialogResult.OK;
+            Close();
+        };
+    }
+
+    private sealed record Item(string Text, string? Id)
+    {
+        public override string ToString() => Text;
+    }
+}

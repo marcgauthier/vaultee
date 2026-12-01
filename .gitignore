@@ -1,0 +1,27 @@
+# .NET
+bin/
+obj/
+*.user
+.vs/
+
+# Go
+/passkey-server
+
+# Python
+__pycache__/
+*.pyc
+
+# Runtime / generated (never commit)
+data/
+backup/
+logs/
+devpki*/
+*.dat
+*.log
+config/config.json
+config/users.json
+!config/*.example
+
+
+# Local application output
+/build/

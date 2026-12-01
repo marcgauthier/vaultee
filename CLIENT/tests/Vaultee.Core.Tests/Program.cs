@@ -1,0 +1,17 @@
+using Vaultee.Core.Tests;
+
+if (!OperatingSystem.IsWindows())
+    Vaultee.Core.Crypto.SecretBuffer.UnlockedTestAllocator = true;
+HardeningTests.Register();
+CryptoTests.Register();
+GeneratorTests.Register();
+CertTests.Register();
+Pwv2LeaseTests.Register();
+PinTests.Register();
+MnemonicTests.Register();
+QrTests.Register();
+LocalVaultTests.Register();
+MalformedArchiveTests.Register();
+OwnershipTests.Register();
+PasswordAgeReportTests.Register();
+return await TestRunner.RunAsync();

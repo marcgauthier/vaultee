@@ -1,0 +1,216 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Vaultee.Core.Crypto;
+
+namespace Vaultee.Core.Storage;
+// A signed, framed envelope; private keys and master entropy never enter it.
+public static class VaultTransfer
+{
+    private static readonly byte[] Magic = Encoding.ASCII.GetBytes("VAULTEE-EXPORT-1");
+    private const int FrameSize = 65536;
+    public static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing, RSA? recovery = null)
+        => Export(path, vault, encryption, signing, recovery, RandomNumberGenerator.Fill);
+
+    internal delegate void FillRandom(Span<byte> bytes);
+    internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+        RSA? recovery, FillRandom random, Action<byte[]>? observePayload = null)
+    {
+        LocalVaultStore.Validate(vault);
+        var signerId = Convert.ToHexString(SHA256.HashData(signing.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+        if (signerId != vault.Identity.SigningKeyId || vault.RevokedKeys.Contains(signerId))
+            throw new CryptographicException("An active enrolled signing key is required.");
+        vault.Created = DateTimeOffset.UtcNow;
+        var master = vault.DeviceMaster;
+        vault.DeviceMaster = Array.Empty<byte>();
+        byte[] payload;
+        try
+        {
+            payload = JsonSerializer.SerializeToUtf8Bytes(vault, LocalVaultStore.Options);
+        }
+        finally
+        {
+            vault.DeviceMaster = master;
+        }
+
+        try
+        {
+            observePayload?.Invoke(payload);
+            using var key = new SecretBuffer(32);
+            random(key.Span);
+            if (payload.Length > LocalVaultStore.MaxBytes - 1024 * 1024)
+                throw new InvalidDataException("Export exceeds size limit.");
+            using var output = new MemoryStream();
+            using var writer = new BinaryWriter(output, Encoding.UTF8, true);
+            writer.Write(Magic);
+            writer.Write(payload.Length);
+            WriteBlob(writer, encryption.Encrypt(key.Span, RSAEncryptionPadding.OaepSHA256));
+            WriteBlob(writer, recovery is null ? Array.Empty<byte>() : recovery.Encrypt(key.Span, RSAEncryptionPadding.OaepSHA256));
+            var prefix = new byte[4];
+            random(prefix);
+            writer.Write(prefix);
+            writer.Flush();
+            var header = SHA256.HashData(output.ToArray());
+            using var aes = new AesGcm(key.Span, 16);
+            ulong sequence = 0;
+            for (int offset = 0;;)
+            {
+                int count = Math.Min(FrameSize, payload.Length - offset);
+                var nonce = Nonce(prefix, sequence);
+                var cipher = new byte[count];
+                var tag = new byte[16];
+                aes.Encrypt(nonce, payload.AsSpan(offset, count), cipher, tag, Aad(header, sequence, count));
+                writer.Write(count);
+                writer.Write(cipher);
+                writer.Write(tag);
+                sequence++;
+                if (count == 0)
+                    break;
+                offset += count;
+            }
+
+            writer.Flush();
+            var signed = output.ToArray();
+            var signature = signing.SignData(signed, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
+            writer.Write(signature);
+            writer.Flush();
+            var completed = output.ToArray();
+            if (completed.Length > LocalVaultStore.MaxBytes)
+                throw new InvalidDataException("Export exceeds size limit.");
+            LocalVaultStore.Publish(path, completed);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(payload);
+        }
+    }
+
+    public static LocalVaultSnapshot Read(string path, RSA decryption, RSA trustedSigner)
+        => Read(path, decryption, trustedSigner, n => new byte[n]);
+
+    internal static LocalVaultSnapshot Read(string path, RSA decryption, RSA trustedSigner, Func<int, byte[]> allocate)
+    {
+        var data = LocalVaultStore.ReadBounded(path);
+        int sigLength = trustedSigner.KeySize / 8;
+        if (data.Length < Magic.Length + 4 + sigLength || !trustedSigner.VerifyData(data.AsSpan(0, data.Length - sigLength), data.AsSpan(data.Length - sigLength), HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
+            throw new CryptographicException("Archive signature is not trusted.");
+        using var stream = new MemoryStream(data, 0, data.Length - sigLength, false);
+        using var reader = new BinaryReader(stream);
+        if (!reader.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic))
+            throw new InvalidDataException("Unsupported export format.");
+        int total = reader.ReadInt32();
+        if (total < 1 || total > LocalVaultStore.MaxBytes - 1024 * 1024)
+            throw new InvalidDataException("Invalid payload size.");
+        var primary = ReadBlob(reader);
+        var secondary = ReadBlob(reader);
+        byte[]? key = null;
+        try
+        {
+            try
+            {
+                key = decryption.Decrypt(primary, RSAEncryptionPadding.OaepSHA256);
+            }
+            catch (CryptographicException)
+            {
+                if (secondary.Length == 0)
+                    throw;
+                key = decryption.Decrypt(secondary, RSAEncryptionPadding.OaepSHA256);
+            }
+
+            if (key.Length != 32)
+                throw new CryptographicException("Invalid archive key.");
+            using var lockedKey = SecretBuffer.Copy(key);
+            CryptographicOperations.ZeroMemory(key);
+            var prefix = reader.ReadBytes(4);
+            var header = SHA256.HashData(data.AsSpan(0, (int)stream.Position));
+            // Fixed capacity avoids abandoned plaintext buffers when a stream grows.
+            var payload = allocate(total);
+            try
+            {
+                int written = 0;
+                using var aes = new AesGcm(lockedKey.Span, 16);
+                ulong sequence = 0;
+                while (true)
+                {
+                    int count = reader.ReadInt32();
+                    if (count < 0 || count > FrameSize || (long)written + count > total)
+                        throw new InvalidDataException("Invalid frame length.");
+                    var cipher = reader.ReadBytes(count);
+                    var tag = reader.ReadBytes(16);
+                    if (cipher.Length != count || tag.Length != 16)
+                        throw new EndOfStreamException();
+                    var plain = new byte[count];
+                    try
+                    {
+                        aes.Decrypt(Nonce(prefix, sequence), cipher, tag, plain, Aad(header, sequence, count));
+                        plain.CopyTo(payload, written);
+                        written += count;
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(plain);
+                    }
+
+                    sequence++;
+                    if (count == 0)
+                        break;
+                }
+
+                if (written != total || stream.Position != stream.Length)
+                    throw new InvalidDataException("Incomplete or trailing archive data.");
+                var vault = LocalVaultStore.Parse(payload);
+                if (vault.DeviceMaster.Length != 0)
+                    throw new InvalidDataException("Archive contains device secrets.");
+                var signerId = Convert.ToHexString(SHA256.HashData(trustedSigner.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+                if (vault.Identity.SigningKeyId != signerId || vault.RevokedKeys.Contains(signerId))
+                    throw new CryptographicException("Invalid archive signing authority.");
+                return vault;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+        }
+        finally
+        {
+            if (key is not null)
+                CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    private static void WriteBlob(BinaryWriter writer, byte[] bytes)
+    {
+        writer.Write(bytes.Length);
+        writer.Write(bytes);
+    }
+
+    private static byte[] ReadBlob(BinaryReader reader)
+    {
+        int length = reader.ReadInt32();
+        if (length != 0 && (length < 256 || length > 512))
+            throw new InvalidDataException("Invalid wrapping size.");
+        var bytes = reader.ReadBytes(length);
+        if (bytes.Length != length)
+            throw new EndOfStreamException();
+        return bytes;
+    }
+
+    // Export uses at most 4080 data frames plus a terminal frame; even one-byte
+    // import frames are bounded by the 256 MiB file cap, far below 2^64.
+    internal static byte[] Nonce(byte[] prefix, ulong sequence)
+    {
+        var n = new byte[12];
+        prefix.CopyTo(n, 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(n.AsSpan(4), sequence);
+        return n;
+    }
+
+    private static byte[] Aad(byte[] header, ulong sequence, int count)
+    {
+        var result = new byte[44];
+        header.CopyTo(result, 0);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(result.AsSpan(32), sequence);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(result.AsSpan(40), count);
+        return result;
+    }
+}

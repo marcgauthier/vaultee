@@ -1,0 +1,172 @@
+using System.Formats.Asn1;
+using System.Numerics;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Vaultee.Core.Certificates;
+using Vaultee.Core.Crypto;
+using Vaultee.Core.Tests;
+
+namespace Vaultee.Windows.Tests;
+internal static class RecoveryTransferTests
+{
+    internal static void Register()
+    {
+        TestRunner.Add("recovery-transfer/lost-card-recover-renew-export-import", LostCardReplacement);
+        TestRunner.Add("recovery-transfer/secure-notes-and-distinct-pins-roundtrip", NotesAndPins);
+        TestRunner.Add("recovery-transfer/missing-recovery-blocks-renewal-preserves-vault", MissingRecovery);
+        TestRunner.Add("known-gap/ca-revoked-certificate-still-accepted", CaRevocationCharacterization);
+    }
+
+    private static void AssertNote(WorkflowTests.Fixture f, string id)
+    {
+        using var lease = f.Controller.Lease.Acquire();
+        using var record = f.Controller.OpenRecord(id, lease);
+        Assert.True(record.IsSecureNote, "Secure note type lost.");
+        Assert.Equal("private title", record.PasswordString());
+        Assert.Equal("synthetic note content", record.NotesString());
+    }
+
+    private static void LostCardReplacement()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var recovery = source.Certificate("existing-recovery");
+        source.Select(source.Enc, source.Sign, recovery);
+        var password = source.Add();
+        var note = source.Add("note", true);
+        var oldArchive = source.Export("before-loss.vaultee");
+        var before = source.Controller.Store.Load();
+        source.Certificates.Remove(source.Enc);
+        source.Certificates.Remove(source.Sign);
+        var replacement = source.Certificate("replacement-card");
+        var replacementSigner = source.Certificate("replacement-signing-card");
+        source.Select(replacement, replacementSigner, recovery);
+        Assert.Equal("synthetic-password", source.Password(password));
+        AssertNote(source, note);
+        source.Controller.EnrollSelectedSigner();
+        source.Controller.ResealAll(false);
+        foreach (var record in source.Controller.Store.Load().Records)
+        {
+            var old = before.Records.Single(r => r.RecordId == record.RecordId);
+            Assert.Equal(CertificateSelector.KeyIdForCertificate(replacement), record.Sealed.KeyId);
+            Assert.Equal(old.RecordVersion, record.RecordVersion);
+            Assert.Equal(old.Metadata.Created, record.Metadata.Created);
+            Assert.Equal(old.Metadata.Modified, record.Metadata.Modified);
+        }
+
+        source.Certificates.Remove(recovery);
+        source.Select(replacement, replacementSigner);
+        Assert.Equal("synthetic-password", source.Password(password));
+        AssertNote(source, note);
+        Assert.Throws<CryptographicException>(() => source.Controller.ReadImport(oldArchive));
+        var freshArchive = source.Export("after-replacement.vaultee");
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(replacement));
+        destination.Certificates.Add(new X509Certificate2(replacementSigner));
+        destination.Select(replacement, replacementSigner);
+        using var master = VaultMnemonic.ToEntropy(source.Phrase);
+        destination.Controller.Import(destination.Controller.ReadImport(freshArchive), master);
+        Assert.Equal("synthetic-password", destination.Password(password));
+        AssertNote(destination, note);
+    }
+
+    private static void NotesAndPins()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var password = source.Add();
+        var note = Guid.NewGuid().ToString("N");
+        var input = WorkflowTests.Fixture.Input(note, "note", true);
+        input.PinUtf8 = SecretBuffer.FromText("654321");
+        source.Controller.StageSave(input);
+        var archive = source.Export();
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        destination.Controller.Settings.PinCacheMinutes = 0;
+        using var master = VaultMnemonic.ToEntropy(source.Phrase);
+        destination.Controller.Import(destination.Controller.ReadImport(archive), master);
+        Assert.Equal(2, destination.Controller.ListRecords().Count);
+        Assert.Equal("synthetic-password", destination.Password(password));
+        var before = destination.Disk();
+        Assert.Throws<VaultPinException>(() => AssertNote(destination, note));
+        destination.Unchanged(before);
+        destination.Controller.PinPrompt = _ => SecretBuffer.FromText("654321");
+        AssertNote(destination, note);
+        var metadata = destination.Controller.ListRecords().Single(r => r.RecordId == note);
+        Assert.Equal("Secure note", metadata.Name);
+        Assert.Equal("", metadata.Url);
+        Assert.Equal("", metadata.Username);
+    }
+
+    private static void MissingRecovery()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        var before = f.Disk();
+        f.Certificates.Remove(f.Enc);
+        f.Select(f.Certificate("replacement"), f.Sign);
+        Assert.Throws<VaultKeyException>(() => f.Controller.ResealAll(false));
+        f.Unchanged(before);
+    }
+
+    // Characterization, NOT a passing revocation-enforcement/security requirement.
+    // A local CA signs an actual CRL listing the leaf; the app currently never consults it.
+    private static void CaRevocationCharacterization()
+    {
+        using var f = new WorkflowTests.Fixture();
+        using var caKey = RSA.Create(2048);
+        var caRequest = new CertificateRequest("CN=local-test-CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, true));
+        caRequest.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(caRequest.PublicKey, false));
+        using var ca = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(30));
+        using var leafKey = RSA.Create(2048);
+        var request = new CertificateRequest("CN=local-revoked-leaf", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature, true));
+        string crlPath = Path.Combine(f.DirectoryPath, "revoked.crl");
+        var uri = new Uri(crlPath).AbsoluteUri;
+        var dp = new AsnWriter(AsnEncodingRules.DER);
+        var context = new Asn1Tag(TagClass.ContextSpecific, 0, true);
+        dp.PushSequence();
+        dp.PushSequence();
+        dp.PushSequence(context);
+        dp.PushSequence(context);
+        dp.WriteCharacterString(UniversalTagNumber.IA5String, uri, new Asn1Tag(TagClass.ContextSpecific, 6));
+        dp.PopSequence(context);
+        dp.PopSequence(context);
+        dp.PopSequence();
+        dp.PopSequence();
+        request.CertificateExtensions.Add(new X509Extension("2.5.29.31", dp.Encode(), false));
+        using var issued = request.Create(ca, DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(10), new byte[] { 1, 2, 3, 4, 5 });
+        var leaf = issued.CopyWithPrivateKey(leafKey);
+        f.Certificates.Add(leaf);
+        var builder = new CertificateRevocationListBuilder();
+        builder.AddEntry(leaf, DateTimeOffset.UtcNow.AddMinutes(-1), X509RevocationReason.KeyCompromise);
+        var bytes = builder.Build(ca, BigInteger.One, DateTimeOffset.UtcNow.AddDays(1), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        File.WriteAllBytes(crlPath, bytes);
+        var outer = new AsnReader(bytes, AsnEncodingRules.DER).ReadSequence();
+        var tbs = outer.ReadEncodedValue();
+        outer.ReadSequence();
+        var signature = outer.ReadBitString(out var unused);
+        Assert.Equal(0, unused);
+        Assert.True(caKey.VerifyData(tbs.Span, signature, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1), "CRL signature invalid.");
+        var body = new AsnReader(tbs, AsnEncodingRules.DER).ReadSequence();
+        body.ReadInteger();
+        body.ReadSequence();
+        body.ReadEncodedValue();
+        body.ReadUtcTime();
+        body.ReadUtcTime();
+        var entry = body.ReadSequence().ReadSequence();
+        var serial = entry.ReadIntegerBytes();
+        Assert.Equal(new BigInteger(leaf.GetSerialNumber(), true, false), new BigInteger(serial.Span, true, true));
+        f.Select(leaf, f.Sign);
+        Assert.True(f.Controller.CertificatesReady, "Characterization changed: revoked leaf rejected.");
+        var id = f.Add("revoked-encryption-key");
+        Assert.Equal("synthetic-password", f.Password(id));
+        f.Export();
+        f.Select(leaf, leaf);
+        f.Controller.EnrollSelectedSigner();
+        f.Add("revoked-signing-key");
+        f.Export("revoked-signer.vaultee");
+    }
+}

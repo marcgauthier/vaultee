@@ -1,0 +1,654 @@
+using Vaultee.Core.Crypto;
+using Vaultee.Core.Models;
+using Vaultee.Core.Storage;
+using Vaultee.Services;
+
+namespace Vaultee.Forms;
+public sealed class MainForm : Form
+{
+    private readonly AppController controller;
+    private readonly ClipboardService clipboard = new();
+    private readonly UnlockForm unlockForm;
+    private readonly ToolStripMenuItem trayToggle;
+    private readonly Action updateItemMenuState;
+    private readonly System.Windows.Forms.Timer ageCheckTimer = new() { Interval = 6 * 60 * 60 * 1000 };
+    private PasswordAgeAlertForm? ageAlert;
+    private bool ageAlertShownInSession;
+    private bool allowExit;
+    private readonly FlowLayoutPanel quickActions = new() { AutoSize = true, Anchor = AnchorStyles.Right, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
+    private readonly ImageList rowSpacing = new() { ImageSize = new Size(1, 34) };
+    private readonly ListView list = new()
+    {
+        Dock = DockStyle.Fill,
+        View = View.Details,
+        FullRowSelect = true,
+        MultiSelect = false
+    };
+    private readonly TextBox search = new()
+    {
+        Dock = DockStyle.Top,
+        PlaceholderText = "Search names, URLs and usernames"
+    };
+    private readonly Label status = new()
+    {
+        Dock = DockStyle.Bottom,
+        AutoSize = true
+    };
+    private readonly Icon trayIcon;
+    private readonly NotifyIcon tray = new()
+    {
+        Text = "Vaultee",
+        Visible = true
+    };
+    public MainForm(AppController controller, bool showLoginOnStart = false)
+    {
+        FormAppearance.Initialize(this);
+        trayIcon = FormAppearance.CreateAppIcon();
+        tray.Icon = trayIcon;
+        this.controller = controller;
+        unlockForm = new UnlockForm(controller, (enc, sign) => Run(() => UnlockVaultWithCertificates(enc, sign), unlockForm));
+        if (SessionSecurity.IsLocked)
+        {
+            ShowInTaskbar = false;
+            Opacity = 0;
+        }
+        search.AccessibleName = "Search vault";
+        SessionSecurity.Locked += OnLocked;
+        tray.DoubleClick += (_, _) => RestoreFromTray();
+        var trayMenu = new ContextMenuStrip();
+        trayToggle = (ToolStripMenuItem)trayMenu.Items.Add("Hide", null, (_, _) =>
+        {
+            if (IsAnyFormVisible) HideToTray();
+            else RestoreFromTray();
+        });
+        trayMenu.Items.Add("Exit", null, (_, _) => ExitApplication());
+        trayMenu.Opening += (_, _) => UpdateTrayToggle();
+        FormAppearance.StyleMenu(trayMenu);
+        tray.ContextMenuStrip = trayMenu;
+        VisibleChanged += (_, _) => UpdateTrayToggle();
+        unlockForm.VisibleChanged += (_, _) => UpdateTrayToggle();
+        Resize += (_, _) =>
+        {
+            if (WindowState == FormWindowState.Minimized)
+                HideToTray();
+        };
+        FormClosing += (_, e) =>
+        {
+            if (!allowExit && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                HideToTray();
+            }
+        };
+        Text = "Vaultee";
+        ClientSize = new Size(832, 650);
+        MinimumSize = new Size(720, 560);
+        Padding = new Padding(16, 0, 16, 12);
+        list.SmallImageList = rowSpacing;
+        list.BorderStyle = BorderStyle.None;
+        list.HideSelection = false;
+        FormAppearance.StyleList(list);
+        controller.PinPrompt = name =>
+        {
+            using var dlg = new PinDialog(PinDialogMode.Access, name);
+            if (dlg.ShowDialog(this) != DialogResult.OK)
+                return null;
+            var result = dlg.Result;
+            dlg.Result = null;
+            return result;
+        };
+        var menu = new MenuStrip();
+        var file = new ToolStripMenuItem("File");
+        menu.Items.Add(file);
+        void Action(ToolStripItemCollection parent, string title, Action action)
+        {
+            parent.Add(title, null, (_, _) => Run(action));
+        }
+
+        Action(file.DropDownItems, "Export encrypted vault…", () =>
+        {
+            using var dlg = new SaveFileDialog
+            {
+                Filter = "Encrypted vault|*.vaultee",
+                DefaultExt = "vaultee",
+                FileName = "Vaultee-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".vaultee"
+            };
+            if (dlg.ShowDialog(this) == DialogResult.OK)
+            {
+                controller.Export(dlg.FileName);
+                status.Text = "Encrypted export saved.";
+            }
+        });
+        Action(file.DropDownItems, "Import encrypted vault…", () =>
+        {
+            if (ImportVault(this, controller))
+            {
+                clipboard.ClearOwned();
+                RefreshRecords();
+            }
+        });
+        Action(file.DropDownItems, "Recovery sheet…", () =>
+        {
+            using var sheet = new RecoverySheetForm(controller.RecoveryPhrase());
+            sheet.ShowDialog(this);
+        });
+        Action(file.DropDownItems, "Password age report…", ShowPasswordAgeReport);
+        Action(file.DropDownItems, "Save deployment security report…", () =>
+        {
+            using var dialog = new SaveFileDialog { Filter = "Security report|*.json", DefaultExt = "json", FileName = "Vaultee-security-report.json" };
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            var full = Path.GetFullPath(dialog.FileName);
+            var app = Path.GetFullPath(controller.AppDirectory) + Path.DirectorySeparatorChar;
+            if (full.StartsWith(app, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetExtension(full).Equals(".json", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Choose a report destination outside the vault directory.");
+            DeploymentReport.Save(full, DeploymentReport.Collect(new[]
+            {
+                ("Encryption", controller.EncCert), ("Signing", controller.SignCert), ("Recovery", controller.RecoveryCert)
+            }));
+            status.Text = "Deployment security report saved.";
+        });
+        Action(file.DropDownItems, "Settings…", () =>
+        {
+            using var settings = new SettingsForm(controller);
+            settings.ShowDialog(this);
+        });
+        Action(file.DropDownItems, "Enroll selected signing certificate…", () =>
+        {
+            if (MessageBox.Show(this, "Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                controller.EnrollSelectedSigner();
+        });
+        Action(file.DropDownItems, "Renew record encryption…", () =>
+        {
+            if (MessageBox.Show(this, "Re-encrypt every record to the certificates selected in Settings? All old keys and record PINs are required.", "Renew encryption", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                controller.ResealAll(false);
+        });
+        Action(file.DropDownItems, "Rotate recovery phrase…", () =>
+        {
+            if (MessageBox.Show(this,
+                "Create a new recovery phrase and re-encrypt every record?\n\n" +
+                "Every password and secure note must be unlocked with its record PIN so it can be re-encrypted under the new recovery phrase using its own PIN. " +
+                "PINs already in memory and PINs entered during rotation are tried automatically; you will be prompted for any record whose PIN is not yet in memory.\n\n" +
+                "Keep the new recovery phrase safely. Older exports still need the old phrase.",
+                "Rotate recovery", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                return;
+            var phrase = controller.ResealAll(true);
+            status.Text = $"Recovery phrase rotated · {controller.ListRecords().Count} record(s) re-encrypted.";
+            using var sheet = new RecoverySheetForm(phrase);
+            sheet.ShowDialog(this);
+        });
+        var fileUnlock = (ToolStripMenuItem)file.DropDownItems.Add("Unlock", null, (_, _) => Run(UnlockVault));
+        var fileLock = (ToolStripMenuItem)file.DropDownItems.Add("Lock", null, (_, _) => Run(SessionSecurity.Lock));
+        void UpdateFileLockMenu()
+        {
+            bool locked = SessionSecurity.IsLocked;
+            fileUnlock.Available = locked;
+            fileLock.Available = !locked;
+        }
+        file.DropDownOpening += (_, _) => UpdateFileLockMenu();
+        UpdateFileLockMenu();
+        Action(file.DropDownItems, "Exit", ExitApplication);
+        Action(file.DropDownItems, "Generate password…", () =>
+        {
+            using var generator = new GenerateDialog(clipboard, controller.Settings.DefaultPasswordLength);
+            generator.ShowDialog(this);
+        });
+        var items = new ToolStripMenuItem("Items");
+        menu.Items.Add(items);
+        void AddPasswordAction() => Edit(RecordMode.Add, false);
+        void AddNoteAction() => Edit(RecordMode.Add, true);
+        void UnlockItemAction()
+        {
+            using var operation = SessionSecurity.BeginOperation();
+            using var lease = controller.Lease.Acquire();
+            using (var record = controller.OpenRecord(Selected(), lease))
+            {
+            }
+            int cacheMinutes = controller.Settings.EffectivePinCacheMinutes();
+            status.Text = cacheMinutes > 0
+                ? $"Item unlocked · PIN cached for up to {cacheMinutes} min."
+                : "Item unlocked · PIN caching is disabled in Settings.";
+        }
+        void ViewAction() => Edit(RecordMode.View, false);
+        void EditAction() => Edit(RecordMode.Edit, false);
+        void DeleteAction()
+        {
+            var id = Selected();
+            if (MessageBox.Show(this, "Delete the selected item?", "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            {
+                controller.Delete(id);
+                clipboard.ClearOwned();
+                RefreshRecords();
+            }
+        }
+        void RevokeSignerAction()
+        {
+            var id = Selected();
+            if (MessageBox.Show(this, "Block this signing key for all future writes? Existing exact verified copies remain readable. Transfer updated revocations to other computers manually.", "Revoke signer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+                controller.RevokeSigner(id);
+        }
+        void CopyUsernameAction()
+        {
+            var item = controller.ListRecords().Single(r => r.RecordId == Selected());
+            clipboard.Copy(item.Username);
+        }
+        void CopySecretAction()
+        {
+            using var lease = controller.Lease.Acquire();
+            using var record = controller.OpenRecord(Selected(), lease);
+            clipboard.Copy(record.IsSecureNote ? record.NotesString() : record.PasswordString());
+        }
+
+        var menuAddPassword = (ToolStripMenuItem)items.DropDownItems.Add("Add password", null, (_, _) => Run(AddPasswordAction));
+        var menuAddNote = (ToolStripMenuItem)items.DropDownItems.Add("Add secure note", null, (_, _) => Run(AddNoteAction));
+        var menuView = (ToolStripMenuItem)items.DropDownItems.Add("View", null, (_, _) => Run(ViewAction));
+        var menuEdit = (ToolStripMenuItem)items.DropDownItems.Add("Edit", null, (_, _) => Run(EditAction));
+        var menuDelete = (ToolStripMenuItem)items.DropDownItems.Add("Delete", null, (_, _) => Run(DeleteAction));
+        var menuRevoke = (ToolStripMenuItem)items.DropDownItems.Add("Mark signing key compromised…", null, (_, _) => Run(RevokeSignerAction));
+        var menuCopyUser = (ToolStripMenuItem)items.DropDownItems.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
+        var menuCopySecret = (ToolStripMenuItem)items.DropDownItems.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
+        ToolStripMenuItem[] topAddItems = [menuAddPassword, menuAddNote];
+        ToolStripMenuItem[] topSelectionOnlyItems = [menuView, menuEdit, menuDelete, menuRevoke, menuCopyUser, menuCopySecret];
+        updateItemMenuState = () =>
+        {
+            UpdateFileLockMenu();
+            bool unlocked = !SessionSecurity.IsLocked;
+            bool hasSelection = unlocked && list.SelectedItems.Count == 1;
+            foreach (var addItem in topAddItems)
+                addItem.Enabled = unlocked;
+            foreach (var menuItem in topSelectionOnlyItems)
+                menuItem.Enabled = hasSelection;
+        };
+        items.DropDownOpening += (_, _) => updateItemMenuState();
+        updateItemMenuState();
+
+        var about = new ToolStripMenuItem("About");
+        menu.Items.Add(about);
+        Action(about.DropDownItems, "License…", () =>
+        {
+            using var dlg = new AboutForm();
+            dlg.ShowDialog(this);
+        });
+        Action(about.DropDownItems, "Help", () => AboutForm.OpenUrl(this, AboutForm.HelpManualUrl));
+
+        var listMenu = new ContextMenuStrip();
+        Action(listMenu.Items, "Add password", AddPasswordAction);
+        Action(listMenu.Items, "Add secure note", AddNoteAction);
+        var listMenuSeparator = new ToolStripSeparator();
+        listMenu.Items.Add(listMenuSeparator);
+        var ctxUnlock = (ToolStripMenuItem)listMenu.Items.Add("Unlock", null, (_, _) => Run(UnlockItemAction));
+        var ctxView = (ToolStripMenuItem)listMenu.Items.Add("View", null, (_, _) => Run(ViewAction));
+        var ctxEdit = (ToolStripMenuItem)listMenu.Items.Add("Edit", null, (_, _) => Run(EditAction));
+        var ctxDelete = (ToolStripMenuItem)listMenu.Items.Add("Delete", null, (_, _) => Run(DeleteAction));
+        var ctxRevoke = (ToolStripMenuItem)listMenu.Items.Add("Mark signing key compromised…", null, (_, _) => Run(RevokeSignerAction));
+        var ctxCopyUser = (ToolStripMenuItem)listMenu.Items.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
+        var ctxCopySecret = (ToolStripMenuItem)listMenu.Items.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
+        ToolStripMenuItem[] selectionOnlyItems = [ctxView, ctxEdit, ctxDelete, ctxRevoke, ctxCopyUser, ctxCopySecret];
+        FormAppearance.StyleMenu(listMenu);
+        listMenu.Opening += (_, e) =>
+        {
+            if (SessionSecurity.IsLocked)
+            {
+                e.Cancel = true;
+                return;
+            }
+            e.Cancel = false;
+            bool hasSelection = list.SelectedItems.Count == 1;
+            ctxUnlock.Available = hasSelection;
+            ctxUnlock.Enabled = hasSelection;
+            foreach (var menuItem in selectionOnlyItems)
+                menuItem.Enabled = hasSelection;
+        };
+        list.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var hit = list.HitTest(e.Location);
+            if (hit.Item is not null)
+                hit.Item.Selected = true;
+            else
+                list.SelectedItems.Clear();
+        };
+        list.ContextMenuStrip = listMenu;
+        list.Columns.Add("Name", 220);
+        list.Columns.Add("URL", 220);
+        list.Columns.Add("Username", 160);
+        list.Resize += (_, _) =>
+        {
+            list.Columns[2].Width = Math.Max(160, list.ClientSize.Width - list.Columns[0].Width - list.Columns[1].Width);
+        };
+        list.SelectedIndexChanged += (_, _) =>
+        {
+            clipboard.ClearOwned();
+            updateItemMenuState();
+        };
+        search.TextChanged += (_, _) => Run(RefreshRecords);
+        list.DoubleClick += (_, _) => Run(() => Edit(RecordMode.View, false));
+        Controls.Add(list);
+        var searchArea = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2,
+            AutoSize = true, Padding = new Padding(8, 12, 8, 14) };
+        searchArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        searchArea.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        var logo = FormAppearance.CreateLogoBox(this, new Size(180, 60));
+        logo.Margin = new Padding(0, 0, 12, 8);
+        searchArea.Controls.Add(logo, 0, 0);
+        var addPassword = new Button { Text = "Add password", Name = "PrimaryAction" };
+        addPassword.Click += (_, _) => Run(() => Edit(RecordMode.Add, false));
+        var addNote = new Button { Text = "Add secure note" };
+        addNote.Click += (_, _) => Run(() => Edit(RecordMode.Add, true));
+        quickActions.Controls.Add(addPassword);
+        quickActions.Controls.Add(addNote);
+        searchArea.Controls.Add(quickActions, 1, 0);
+        search.MinimumSize = new Size(0, 32);
+        search.PlaceholderText = "Search your vault by name, website or username";
+        searchArea.Controls.Add(search, 0, 1);
+        searchArea.SetColumnSpan(search, 2);
+        Controls.Add(searchArea);
+        status.Padding = new Padding(8, 12, 8, 0);
+        Controls.Add(status);
+        Controls.Add(menu);
+        MainMenuStrip = menu;
+        ageCheckTimer.Tick += (_, _) =>
+        {
+            if (SessionSecurity.IsLocked) return;
+            ageAlertShownInSession = false;
+            Run(() => CheckPasswordAgeAlert());
+        };
+        Shown += (_, _) =>
+        {
+            if (SessionSecurity.IsLocked)
+            {
+                OnLocked(this, EventArgs.Empty);
+                Opacity = 1;
+                if (showLoginOnStart)
+                    RestoreFromTray();
+            }
+            else
+            {
+                Opacity = 1;
+                Run(RefreshRecords);
+                Run(() => CheckPasswordAgeAlert());
+                ageCheckTimer.Start();
+            }
+        };
+    }
+
+    internal UnlockForm UnlockWindow => unlockForm;
+    private bool IsAnyFormVisible => (Visible && WindowState != FormWindowState.Minimized) || unlockForm.Visible;
+
+    private void UpdateTrayToggle()
+    {
+        if (!IsDisposed && !Disposing)
+            trayToggle.Text = IsAnyFormVisible ? "Hide" : "Show";
+    }
+
+    internal void HideToTray()
+    {
+        if (IsDisposed || Disposing) return;
+        list.ContextMenuStrip?.Close();
+        unlockForm.HideToTray();
+        Hide();
+        ShowInTaskbar = false;
+        UpdateTrayToggle();
+    }
+
+    private void ExitApplication()
+    {
+        allowExit = true;
+        Close();
+    }
+
+    private void ShowPasswordAgeReport()
+    {
+        SessionSecurity.RequireUnlocked();
+        PasswordAgeReportForm? report = null;
+        report = new PasswordAgeReportForm(controller, id => Run(() => EditRecord(RecordMode.Edit, id, report), report));
+        using (report)
+            report.ShowDialog(this);
+    }
+
+    private void CloseAgeAlert()
+    {
+        var current = ageAlert;
+        ageAlert = null;
+        if (current is not null && !current.IsDisposed)
+        {
+            current.Close();
+            current.Dispose();
+        }
+    }
+
+    internal PasswordAgeAlertForm? CheckPasswordAgeAlert(Func<DateTimeOffset>? clock = null, TimeSpan? autoDismiss = null)
+    {
+        if (IsDisposed || Disposing || SessionSecurity.IsLocked || ageAlertShownInSession)
+            return null;
+        int limit = controller.Settings.EffectivePasswordMaxAgeDays();
+        var entries = PasswordAgeReport.Evaluate(controller.ListRecords(), limit, clock?.Invoke());
+        if (entries.Count == 0)
+            return null;
+        int overdue = entries.Count(e => e.Status == PasswordAgeStatus.Overdue);
+        int dueSoon = entries.Count - overdue;
+        ageAlertShownInSession = true;
+        CloseAgeAlert();
+        var popup = new PasswordAgeAlertForm(overdue, dueSoon, limit, () =>
+        {
+            if (IsDisposed || Disposing || SessionSecurity.IsLocked) return;
+            RestoreFromTray();
+            Run(ShowPasswordAgeReport);
+        }, autoDismiss);
+        popup.FormClosed += (_, _) =>
+        {
+            if (ReferenceEquals(ageAlert, popup))
+                ageAlert = null;
+            popup.Dispose();
+        };
+        ageAlert = popup;
+        popup.Show();
+        return popup;
+    }
+
+    private void OnLocked(object? sender, EventArgs e)
+    {
+        // A queued notification from an older session must not hide a newly unlocked one.
+        if (IsDisposed || Disposing || !SessionSecurity.IsLocked) return;
+        try
+        {
+            ageCheckTimer.Stop();
+            ageAlertShownInSession = false;
+            CloseAgeAlert();
+            ApplyLockedPresentation();
+            foreach (var dialog in OwnedForms.ToArray())
+            {
+                if (dialog.IsDisposed) continue;
+                if (dialog is SecretForm secret) secret.AbortSecret();
+                else { dialog.DialogResult = DialogResult.Cancel; dialog.Close(); }
+            }
+        }
+        finally
+        {
+            HideToTray();
+        }
+    }
+
+    private void ApplyLockedPresentation()
+    {
+        list.ContextMenuStrip?.Close();
+        list.Items.Clear();
+        search.Clear();
+        updateItemMenuState();
+        tray.Text = "Vaultee — locked";
+        status.Text = "Locked · choose Unlock vault to continue";
+    }
+
+    private void ApplyUnlockedPresentation()
+    {
+        tray.Text = "Vaultee";
+    }
+
+    internal void RestoreFromTray()
+    {
+        if (IsDisposed || Disposing) return;
+        if (SessionSecurity.IsLocked)
+        {
+            ApplyLockedPresentation();
+            Hide();
+            ShowInTaskbar = false;
+            unlockForm.ShowPrompt();
+            UpdateTrayToggle();
+            return;
+        }
+        unlockForm.HideToTray();
+        ApplyUnlockedPresentation();
+        Opacity = 1;
+        ShowInTaskbar = true;
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+        UpdateTrayToggle();
+    }
+
+    private void UnlockVaultWithCertificates(string? encThumbprint, string? signThumbprint)
+    {
+        if (string.IsNullOrWhiteSpace(encThumbprint) || string.IsNullOrWhiteSpace(signThumbprint))
+        {
+            MessageBox.Show(unlockForm, "Select encryption and signing certificates.", "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        string? prevEnc = controller.Settings.EncThumbprint;
+        string? prevSign = controller.Settings.SignThumbprint;
+        try
+        {
+            controller.Settings.EncThumbprint = encThumbprint;
+            controller.Settings.SignThumbprint = signThumbprint;
+            UnlockVault();
+            if (encThumbprint != prevEnc || signThumbprint != prevSign)
+                controller.SaveSettings();
+        }
+        catch
+        {
+            controller.Settings.EncThumbprint = prevEnc;
+            controller.Settings.SignThumbprint = prevSign;
+            controller.ReloadCertificates();
+            throw;
+        }
+    }
+
+    private void UnlockVault()
+    {
+        SessionSecurity.Unlock(() =>
+        {
+            controller.ReloadCertificates();
+            if (!controller.CertificatesReady) throw new InvalidOperationException();
+        });
+        unlockForm.HideToTray();
+        ApplyUnlockedPresentation();
+        RefreshRecords();
+        Opacity = 1;
+        ShowInTaskbar = true;
+        Show();
+        WindowState = FormWindowState.Normal;
+        Activate();
+        UpdateTrayToggle();
+        ageAlertShownInSession = false;
+        Run(() => CheckPasswordAgeAlert());
+        ageCheckTimer.Start();
+    }
+
+    private string Selected() => list.SelectedItems.Count == 1 ? (string)list.SelectedItems[0].Tag! : throw new InvalidOperationException("Select an item.");
+    private void Run(Action action, IWin32Window? owner = null)
+    {
+        try
+        {
+            action();
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            MessageBox.Show(owner ?? this, "The operation could not complete safely. Check the selected item, card, PIN, recovery phrase and file permissions.", "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private void RefreshRecords()
+    {
+        list.Items.Clear();
+        try { SessionSecurity.RequireUnlocked(); }
+        catch (InvalidOperationException) { status.Text = "Locked · choose Unlock vault to continue"; return; }
+        foreach (var item in controller.ListRecords().Where(r => string.Join(" ", r.Name, r.Url, r.Username).Contains(search.Text, StringComparison.OrdinalIgnoreCase)))
+        {
+            var row = new ListViewItem(new[] { item.Name, item.Url, item.Username })
+            {
+                Tag = item.RecordId
+            };
+            row.BackColor = FormAppearance.RowBackground(list.Items.Count);
+            list.Items.Add(row);
+        }
+
+        status.Text = "Saved locally · " + controller.Store.FilePath;
+        updateItemMenuState();
+    }
+
+    private void Edit(RecordMode mode, bool note)
+    {
+        if (mode == RecordMode.Add)
+            EditCore(mode, null, note, this);
+        else
+            EditRecord(mode, Selected(), this);
+    }
+
+    private void EditRecord(RecordMode mode, string recordId, IWin32Window? owner = null) => EditCore(mode, recordId, false, owner);
+
+    private void EditCore(RecordMode mode, string? recordId, bool note, IWin32Window? owner)
+    {
+        using var operation = SessionSecurity.BeginOperation();
+        using var lease = controller.Lease.Acquire();
+        using var record = mode == RecordMode.Add ? null : controller.OpenRecord(recordId!, lease);
+        using var dialog = new RecordDialog(mode, record, clipboard, controller.Settings.DefaultPasswordLength, note, controller.Settings.EffectivePasswordRevealSeconds());
+        if (dialog.ShowDialog(owner ?? this) == DialogResult.OK && dialog.Result is not null)
+        {
+            controller.StageSave(dialog.Result);
+            RefreshRecords();
+        }
+    }
+
+    internal static bool ImportVault(Form owner, AppController controller, IVaultImportDialogs? dialogs = null)
+    {
+        dialogs ??= new VaultImportDialogs();
+        using var lease = controller.Lease.Acquire();
+        string? file = dialogs.SelectFile(owner);
+        if (file is null)
+            return false;
+        var candidate = controller.ReadImport(file);
+        using var master = dialogs.ReadPhrase(owner);
+        if (master is null)
+            return false;
+        if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
+            throw new InvalidOperationException("Incorrect recovery phrase.");
+        if (!dialogs.ConfirmReplacement(owner, candidate))
+            return false;
+        controller.Import(candidate, master);
+        return true;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            SessionSecurity.Locked -= OnLocked;
+            ageCheckTimer.Stop();
+            ageCheckTimer.Dispose();
+            CloseAgeAlert();
+            unlockForm.ForceClose();
+            unlockForm.Dispose();
+            list.ContextMenuStrip?.Dispose();
+            tray.Visible = false;
+            tray.ContextMenuStrip?.Dispose();
+            tray.Dispose();
+            trayIcon.Dispose();
+            clipboard.Dispose();
+            rowSpacing.Dispose();
+        }
+
+        base.Dispose(disposing);
+    }
+}

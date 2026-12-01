@@ -1,0 +1,316 @@
+using System.Drawing;
+using System.Text;
+using System.Windows.Forms;
+using Vaultee.Core.Crypto;
+using Vaultee.Core.Models;
+
+using Vaultee.Services;
+
+namespace Vaultee.Forms;
+
+public enum RecordMode
+{
+    Add,
+    Edit,
+    View,
+}
+
+// Add / replace / view dialog for one password record. Holds only the
+// selected record's secrets; text is cleared from app-owned controls on
+// close. The result is caller-owned sealed input, cleared after staging.
+public sealed class RecordDialog : SecretForm
+{
+    private readonly RecordMode _mode;
+    private readonly bool _note;
+    private readonly SecretRecord? _original;
+    private readonly byte[] _originalPasswordHash;
+    private readonly ClipboardService _clipboard;
+    private readonly int _defaultLength;
+
+    private readonly TextBox _txtName = new() { Dock = DockStyle.Fill };
+    private readonly TextBox _txtUrl = new() { Dock = DockStyle.Fill };
+    private readonly TextBox _txtUser = new() { Dock = DockStyle.Fill };
+    private readonly TextBox _txtPass = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+    private readonly TextBox _txtNotes = new() { Dock = DockStyle.Fill, Multiline = true, AcceptsReturn = true, Height = 60 };
+    private readonly Button _btnShow = new() { Text = "Show", Name = "InlineAction", Width = 62, AccessibleName = "Show password" };
+    private readonly System.Windows.Forms.Timer _hideTimer = new();
+    private bool _passwordVisible;
+    private readonly Label _lblInfo = new() { AutoSize = true };
+    private readonly Button _btnOk = new() { Text = "OK", DialogResult = DialogResult.None, Width = 90 };
+
+    public SecretInput? Result
+    {
+        get; private set;
+    }
+
+    public RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote = false, int revealSeconds = 15)
+        : this(mode, record, clipboard, defaultLength, secureNote, TimeSpan.FromSeconds(Math.Clamp(revealSeconds, 1, 300)))
+    {
+    }
+
+    internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote, TimeSpan revealTimeout)
+    {
+        FormAppearance.Initialize(this);
+        _hideTimer.Interval = Math.Max(1, (int)Math.Min(int.MaxValue, Math.Ceiling(revealTimeout.TotalMilliseconds)));
+        _hideTimer.Tick += (_, _) => HidePassword();
+        _note = secureNote || record?.IsSecureNote == true;
+        _txtName.AccessibleName = "Name";
+        _txtUrl.AccessibleName = "App/URL";
+        _txtUser.AccessibleName = "Username";
+        _txtPass.AccessibleName = _note ? "Title" : "Password";
+        _txtNotes.AccessibleName = _note ? "Content" : "Notes";
+        _mode = mode;
+        _original = record;
+        _originalPasswordHash = record is null ? Array.Empty<byte>() : System.Security.Cryptography.SHA256.HashData(record.PasswordUtf8.Span);
+        _ = Handle; // Capture exclusion must succeed before populating secret controls.
+        _clipboard = clipboard;
+        _defaultLength = defaultLength;
+
+        Text = mode switch
+        {
+            RecordMode.Add => "Add password",
+            RecordMode.Edit => "Replace password",
+            _ => "View password",
+        };
+        if (_note)
+            Text = mode == RecordMode.Add ? "Add secure note" : mode == RecordMode.Edit ? "Edit secure note" : "View secure note";
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(576, _note ? 480 : 560);
+        MinimizeBox = false;
+        MaximizeBox = false;
+
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 2,
+            Padding = new Padding(24, 12, 24, 20),
+        };
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
+        grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        var btnCopy = new Button { Text = "Copy", Name = _note ? "" : "InlineAction", Width = 62 };
+        btnCopy.Click += (sender, args) => _clipboard.Copy(_note ? _txtNotes.Text : _txtPass.Text);
+        var btnGenerate = new Button { Text = "Generate…", Name = "InlineAction", Width = 84 };
+        btnGenerate.Click += OnGenerate;
+        _btnShow.Click += (s, e) =>
+        {
+            if (_passwordVisible)
+            {
+                HidePassword();
+                return;
+            }
+            _passwordVisible = true;
+            _txtPass.UseSystemPasswordChar = false;
+            _btnShow.Text = "Hide";
+            _btnShow.AccessibleName = "Hide password";
+            _hideTimer.Stop();
+            _hideTimer.Start();
+        };
+        var passwordRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, Margin = Padding.Empty
+        };
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        passwordRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        if (!_note)
+        {
+            passwordRow.Controls.Add(_txtPass, 0, 0);
+            if (mode != RecordMode.View) passwordRow.Controls.Add(btnGenerate, 1, 0);
+            passwordRow.Controls.Add(_btnShow, 2, 0);
+            passwordRow.Controls.Add(btnCopy, 3, 0);
+        }
+
+        if (_note)
+        {
+            _txtName.Text = "Secure note";
+            _txtPass.UseSystemPasswordChar = false;
+            _txtNotes.Height = 180;
+            AddRow(grid, "Title:", _txtPass);
+            AddRow(grid, "Content:", _txtNotes);
+        }
+        else
+        {
+            AddRow(grid, "Name:", _txtName);
+            AddRow(grid, "App/URL:", _txtUrl);
+            AddRow(grid, "Username:", _txtUser);
+            AddRow(grid, "Password:", passwordRow);
+            AddRow(grid, "Notes:", _txtNotes);
+        }
+
+        var bottom = FormAppearance.Actions();
+        var btnCancel = new Button { Text = mode == RecordMode.View ? "Close" : "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
+        bottom.Controls.Add(btnCancel);
+        if (mode != RecordMode.View)
+        {
+            bottom.Controls.Add(_btnOk);
+            _btnOk.Click += OnOk;
+        }
+        if (_note) bottom.Controls.Add(btnCopy);
+
+        _txtNotes.ScrollBars = ScrollBars.Vertical;
+        _txtNotes.MinimumSize = new Size(0, 96);
+        grid.RowStyles[grid.RowCount - 1] = new RowStyle(SizeType.Percent, 100);
+        _lblInfo.Visible = record is not null;
+        _lblInfo.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : FormAppearance.Muted;
+        int infoRow = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(_lblInfo, 0, infoRow);
+        grid.SetColumnSpan(_lblInfo, 2);
+        int actionRow = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(bottom, 0, actionRow);
+        grid.SetColumnSpan(bottom, 2);
+        Controls.Add(grid);
+        FormAppearance.Heading(this, _note ? "Secure note" : "Password details",
+            mode == RecordMode.View ? "View this item and copy what you need." : "Keep your sign-in details together in your vault.");
+
+        if (record is not null)
+        {
+            _txtName.Text = record.Name;
+            _txtUrl.Text = record.Url;
+            _txtUser.Text = record.Username;
+            _txtPass.Text = record.PasswordString();
+            _txtNotes.Text = record.NotesString();
+            _lblInfo.Text = $"Created {record.Created:yyyy-MM-dd} · " +
+                $"Password changed {record.PasswordChanged:yyyy-MM-dd}";
+        }
+        if (mode == RecordMode.View)
+        {
+            _txtName.ReadOnly = true;
+            _txtUrl.ReadOnly = true;
+            _txtUser.ReadOnly = true;
+            _txtPass.ReadOnly = true;
+            _txtNotes.ReadOnly = true;
+        }
+    }
+
+    private static void AddRow(TableLayoutPanel grid, string label, Control control)
+    {
+        int row = grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Left }, 0, row);
+        grid.Controls.Add(control, 1, row);
+    }
+
+    private void OnGenerate(object? sender, EventArgs e)
+    {
+        using var dlg = new GenerateDialog(_clipboard, _defaultLength);
+        if (dlg.ShowDialog(this) == DialogResult.OK && dlg.GeneratedPassword is not null)
+        {
+            _txtPass.Text = dlg.GeneratedPassword;
+        }
+    }
+
+    private void OnOk(object? sender, EventArgs e)
+    {
+        if (_note && string.IsNullOrWhiteSpace(_txtNotes.Text))
+        {
+            MessageBox.Show(this, "Note content is required.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(_txtName.Text))
+        {
+            MessageBox.Show(this, "Name is required.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (_txtPass.Text.Length == 0)
+        {
+            MessageBox.Show(this, _note ? "Title is required." : "Password is required.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        SessionSecurity.RequireUnlocked();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        using var entered = Vaultee.Core.Crypto.SecretBuffer.FromText(_txtPass.Text);
+        byte[] digest = System.Security.Cryptography.SHA256.HashData(entered.Span);
+        bool passwordChanged = _mode == RecordMode.Add || _original is null || !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(digest, _originalPasswordHash);
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(digest);
+        var result = new SecretInput
+        {
+            IsSecureNote = _note,
+            RecordId = _original?.RecordId ?? Guid.NewGuid().ToString("N"),
+            Name = _txtName.Text.Trim(),
+            Url = _txtUrl.Text.Trim(),
+            Username = _txtUser.Text,
+            Created = _original?.Created ?? now,
+            PasswordChanged = passwordChanged ? now : _original!.PasswordChanged,
+            Modified = now,
+        };
+        try
+        {
+            result.PasswordUtf8 = entered.Clone();
+            result.NotesUtf8 = Vaultee.Core.Crypto.SecretBuffer.FromText(_txtNotes.Text);
+            if (!TryAttachPin(result))
+            {
+                result.Clear();
+                return;
+            }
+            Result = result;
+        }
+        catch { result.Clear(); throw; }
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    // PIN binding for the new seal: edits of PIN-bound records reuse
+    // the opening PIN silently; new records and edits of legacy
+    // card-only records ask for a fresh PIN, typed twice.
+    private bool TryAttachPin(SecretInput result)
+    {
+        if (_original?.PinUtf8.Length == RecordPin.Length)
+        {
+            result.PinUtf8 = _original.PinUtf8.Clone();
+            return true;
+        }
+        using var pinDlg = new PinDialog(PinDialogMode.Create, _txtName.Text.Trim());
+        if (pinDlg.ShowDialog(this) != DialogResult.OK || pinDlg.Result is null)
+        {
+            return false;
+        }
+        result.PinUtf8 = pinDlg.Result;
+        pinDlg.Result = null;
+        return true;
+    }
+
+    private void HidePassword()
+    {
+        _hideTimer.Stop();
+        _passwordVisible = false;
+        _txtPass.UseSystemPasswordChar = !_note;
+        _btnShow.Text = "Show";
+        _btnShow.AccessibleName = "Show password";
+    }
+
+    protected override void ClearSecretControls()
+    {
+        HidePassword();
+        _txtPass.Text = "";
+        _txtNotes.Text = "";
+        Result?.Clear();
+        Result = null;
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        HidePassword();
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(_originalPasswordHash);
+        if (DialogResult != DialogResult.OK)
+        {
+            Result?.Clear();
+            Result = null;
+        }
+        _txtPass.Text = "";
+        _txtNotes.Text = "";
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            _hideTimer.Stop();
+            _hideTimer.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}

@@ -1,0 +1,112 @@
+using System.Windows.Forms;
+using Vaultee.Core.Crypto;
+using Vaultee.Services;
+
+namespace Vaultee.Forms;
+
+// 12-word vault-master entry (new-device enrollment or blob repair).
+// Checksum-validated: unknown words, wrong counts and bad checksums
+// stay on the form with a warning. Holds only the typed phrase; text
+// is cleared from app-owned controls on close. The result transfers
+// to the caller, which owns and clears it.
+public sealed class VaultMasterEntryForm : SecretForm
+{
+    private readonly TextBox _txtPhrase = new()
+    {
+        Dock = DockStyle.Fill,
+        Multiline = true,
+        AcceptsReturn = true,
+        ScrollBars = ScrollBars.Vertical,
+        MaxLength = 512,
+    };
+    private readonly Label _lblInfo = new() { AutoSize = true, MaximumSize = new System.Drawing.Size(420, 0) };
+
+    public SecretBuffer? Result
+    {
+        get; set;
+    }
+
+    public VaultMasterEntryForm()
+    {
+        FormAppearance.Initialize(this);
+        _ = Handle; // Capture exclusion must succeed before populating secret controls.
+        Text = "Vault master required";
+        _txtPhrase.AccessibleName = "Recovery phrase";
+        StartPosition = FormStartPosition.CenterParent;
+        ClientSize = new Size(480, 360);
+        MinimizeBox = false;
+        MaximizeBox = false;
+
+        var grid = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            Padding = new Padding(24, 12, 24, 20),
+        };
+        _lblInfo.Text = "Enter the 12-word vault recovery phrase for this vault. " +
+            "It is needed once on each new device, then kept DPAPI-protected for this user.";
+        grid.Controls.Add(_lblInfo, 0, grid.RowCount++);
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(_txtPhrase, 0, grid.RowCount++);
+        grid.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+        var bottom = FormAppearance.Actions();
+        var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
+        var btnOk = new Button { Text = "OK", Width = 90 };
+        btnOk.Click += OnOk;
+        bottom.Controls.Add(btnCancel);
+        bottom.Controls.Add(btnOk);
+        grid.Controls.Add(bottom, 0, grid.RowCount++);
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        Controls.Add(grid);
+        FormAppearance.Heading(this, "Restore your vault", "Enter your recovery phrase to continue.");
+    }
+
+    private void OnOk(object? sender, EventArgs e)
+    {
+        SessionSecurity.RequireUnlocked();
+        SecretBuffer entropy;
+        try
+        {
+            entropy = VaultMnemonic.ToEntropy(_txtPhrase.Text);
+        }
+        catch (VaultFormatException ex)
+        {
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        try
+        {
+            Result = entropy;
+        }
+        catch
+        {
+            entropy.Dispose();
+            Result = null;
+            throw;
+        }
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+
+    protected override void ClearSecretControls()
+    {
+        _txtPhrase.Text = "";
+        if (Result is not null)
+        {
+            Result.Dispose();
+            Result = null;
+        }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        if (DialogResult != DialogResult.OK)
+        {
+            Result?.Dispose();
+            Result = null;
+        }
+        _txtPhrase.Text = "";
+        base.OnFormClosed(e);
+    }
+}

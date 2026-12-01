@@ -1,0 +1,337 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Vaultee.Core.Crypto;
+
+namespace Vaultee.Core.Storage;
+
+public sealed class LocalVaultSnapshot
+{
+    public int Version { get; set; } = 1;
+    public CredentialIdentity Identity { get; set; } = new();
+    public List<CredentialFile> Records { get; set; } = new();
+    public Dictionary<string, string> RevokedCopies { get; set; } = new();
+    public List<string> RevokedKeys { get; set; } = new();
+    public byte[] DeviceMaster { get; set; } = Array.Empty<byte>();
+    public byte[] MasterVerifier { get; set; } = Array.Empty<byte>();
+    public DateTimeOffset Created { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class LocalVaultStore
+{
+    public const int MaxBytes = 256 * 1024 * 1024;
+    private readonly IDataProtector protector;
+    private readonly object gate = new();
+    public string FilePath
+    {
+        get;
+    }
+
+    public LocalVaultStore(string path, IDataProtector protector)
+    {
+        FilePath = path;
+        this.protector = protector;
+    }
+
+    public bool Exists => File.Exists(FilePath);
+
+    internal static readonly JsonSerializerOptions Options = new()
+    {
+        MaxDepth = 16,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    };
+    public LocalVaultSnapshot Load()
+    {
+        lock (gate)
+        {
+            var blob = ReadBounded(FilePath);
+            try
+            {
+                var plain = protector.Unprotect(blob);
+                try
+                {
+                    return Parse(plain);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(plain);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(blob);
+            }
+        }
+    }
+
+    public static byte[] ReadBounded(string path)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (stream.Length < 1 || stream.Length > MaxBytes)
+            throw new InvalidDataException("Vault exceeds the supported size.");
+        var data = new byte[(int)stream.Length];
+        stream.ReadExactly(data);
+        return data;
+    }
+
+    public static LocalVaultSnapshot Parse(byte[] data)
+    {
+        using (var doc = JsonDocument.Parse(data, new JsonDocumentOptions { MaxDepth = 16 }))
+            CheckDuplicates(doc.RootElement);
+        var value = JsonSerializer.Deserialize<LocalVaultSnapshot>(data, Options) ?? throw new InvalidDataException("Missing vault.");
+        Validate(value);
+        return value;
+    }
+
+    private static void CheckDuplicates(JsonElement node)
+    {
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var p in node.EnumerateObject())
+            {
+                if (!names.Add(p.Name))
+                    throw new InvalidDataException("Duplicate property.");
+                CheckDuplicates(p.Value);
+            }
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+            foreach (var item in node.EnumerateArray())
+                CheckDuplicates(item);
+    }
+
+    public static IReadOnlyList<TrustedRecordSigner> Keys(LocalVaultSnapshot v) => new[]
+    {
+        new TrustedRecordSigner(v.Identity.SigningKeyId, Convert.FromBase64String(v.Identity.SigningPublicKey))
+    }.Concat(v.Identity.RetiredSigningKeys.Select(k => new TrustedRecordSigner(k.KeyId, Convert.FromBase64String(k.PublicKey)))).ToList();
+    public static string CopyHash(CredentialFile record)
+    {
+        var bytes = CredentialStore.InnerToJson(record);
+        try
+        {
+            return Convert.ToHexString(SHA256.HashData(bytes));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    public static void Validate(LocalVaultSnapshot v)
+    {
+        if (v.Version != 1 || v.Identity is null || !StrictJson.IsLowerHex(v.Identity.VaultId, 32) || string.IsNullOrWhiteSpace(v.Identity.UserId) || v.Identity.UserId.Length > 1024 || v.Records is null || v.Records.Count > 10000 || v.MasterVerifier.Length != 32 || v.Identity.RetiredSigningKeys.Count > 8 || v.RevokedKeys.Count > 9 || v.RevokedCopies.Count > 10000)
+            throw new InvalidDataException("Unsupported or invalid vault.");
+        var ids = new HashSet<string>();
+        var keys = Keys(v);
+        foreach (var key in keys)
+        {
+            using var rsa = RSA.Create();
+            rsa.ImportSubjectPublicKeyInfo(key.Spki, out var consumed);
+            if (consumed != key.Spki.Length || rsa.KeySize < 2048 || rsa.KeySize > 4096 || key.KeyId != Convert.ToHexString(SHA256.HashData(key.Spki)).ToLowerInvariant())
+                throw new InvalidDataException("Invalid signing trust.");
+        }
+
+        if (keys.Select(k => k.KeyId).Distinct().Count() != keys.Count)
+            throw new InvalidDataException("Duplicate signer.");
+        foreach (var id in v.RevokedKeys)
+            if (!keys.Any(k => k.KeyId == id))
+                throw new InvalidDataException("Unknown revoked signer.");
+        foreach (var r in v.Records)
+        {
+            if (!ids.Add(r.RecordId))
+                throw new InvalidDataException("Duplicate record.");
+            var bytes = CredentialStore.InnerToJson(r);
+            CryptographicOperations.ZeroMemory(bytes);
+            CredentialSigner.Verify(r, keys);
+            if (!DateTimeOffset.TryParse(r.Metadata.Created, out _) || !DateTimeOffset.TryParse(r.Metadata.Modified, out _) || !DateTimeOffset.TryParse(r.Metadata.PasswordChanged, out _))
+                throw new InvalidDataException("Invalid record date.");
+            if (r.Sealed.PinKdf != RecordPin.KdfVaultPbkdf2V1)
+                throw new InvalidDataException("A vault-bound seal is required.");
+            if (v.RevokedKeys.Contains(r.Signature!.KeyId) && (!v.RevokedCopies.TryGetValue(r.RecordId, out var hash) || hash != CopyHash(r)))
+                throw new InvalidDataException("Changed record from revoked signer.");
+        }
+    }
+
+    public static byte[] Verifier(ReadOnlySpan<byte> master, string vaultId) => HMACSHA256.HashData(master, Encoding.UTF8.GetBytes("VAULTEE/MASTER-CHECK/1/" + vaultId));
+    public SecretBuffer Master(LocalVaultSnapshot v)
+    {
+        var bytes = protector.Unprotect(v.DeviceMaster);
+        try
+        {
+            if (bytes.Length != 16 || !CryptographicOperations.FixedTimeEquals(Verifier(bytes, v.Identity.VaultId), v.MasterVerifier))
+                throw new CryptographicException("Invalid vault master.");
+            return SecretBuffer.Copy(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    public void SetMaster(LocalVaultSnapshot v, ReadOnlySpan<byte> master)
+    {
+        if (master.Length != 16 || !CryptographicOperations.FixedTimeEquals(Verifier(master, v.Identity.VaultId), v.MasterVerifier))
+            throw new CryptographicException("Incorrect recovery phrase.");
+        var bytes = master.ToArray();
+        try
+        {
+            v.DeviceMaster = protector.Protect(bytes);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bytes);
+        }
+    }
+
+    public void Save(LocalVaultSnapshot value)
+    {
+        lock (gate)
+        {
+            Validate(value);
+            using var verifiedMaster = Master(value);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Options);
+            try
+            {
+                if (bytes.Length > MaxBytes - 65536)
+                    throw new InvalidDataException("Vault is too large.");
+                var blob = protector.Protect(bytes);
+                try
+                {
+                    Publish(FilePath, blob);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(blob);
+                }
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+        }
+    }
+
+    public void Update(Action<LocalVaultSnapshot> mutation)
+    {
+        lock (gate)
+        {
+            var v = Load();
+            mutation(v);
+            Save(v);
+        }
+    }
+
+    public T Transaction<T>(Func<LocalVaultSnapshot, T> mutation)
+    {
+        lock (gate)
+        {
+            var candidate = Load();
+            var result = mutation(candidate);
+            Save(candidate);
+            return result;
+        }
+    }
+
+    internal static Action<string>? PublicationFaultForTests
+    {
+        get; set;
+    }
+
+
+    public static void Publish(string path, byte[] bytes) => Publish(path, bytes, new PublicationFiles());
+
+    internal class PublicationFiles
+    {
+        internal virtual Stream Create(string path) => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        internal virtual void Write(Stream stream, byte[] bytes) => stream.Write(bytes);
+        internal virtual void Flush(Stream stream) => ((FileStream)stream).Flush(true);
+        internal virtual void Close(Stream stream) => stream.Dispose();
+        internal virtual void Commit(string temp, string target)
+        {
+            if (File.Exists(target)) File.Replace(temp, target, target + ".previous", false);
+            else File.Move(temp, target);
+        }
+        internal virtual void Delete(string temp) => File.Delete(temp);
+    }
+
+    internal static void Publish(string path, byte[] bytes, PublicationFiles files)
+    {
+        var absolute = Path.GetFullPath(path);
+        Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
+        var temp = absolute + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        bool owned = false;
+        Exception? failure = null;
+        try
+        {
+            var stream = files.Create(temp);
+            owned = true;
+            Exception? writeFailure = null;
+            try
+            {
+                PublicationFaultForTests?.Invoke("write");
+                files.Write(stream, bytes);
+                PublicationFaultForTests?.Invoke("flush");
+                files.Flush(stream);
+            }
+            catch (Exception ex) { writeFailure = ex; throw; }
+            finally
+            {
+                try { files.Close(stream); }
+                catch (Exception closeError) when (writeFailure is not null)
+                { throw new AggregateException(writeFailure, closeError); }
+            }
+            PublicationFaultForTests?.Invoke("publish");
+            SecretActionContext.Check();
+            files.Commit(temp, absolute);
+            owned = false;
+        }
+        catch (Exception ex) { failure = ex; throw; }
+        finally
+        {
+            if (owned)
+            {
+                try { files.Delete(temp); }
+                catch (Exception cleanupError) when (failure is not null)
+                { throw new AggregateException(failure, cleanupError); }
+            }
+        }
+    }
+
+    public void Import(LocalVaultSnapshot candidate, ReadOnlySpan<byte> master)
+    {
+        lock (gate)
+        {
+            if (Exists)
+            {
+                var previous = Load();
+                if (previous.RevokedKeys.Contains(candidate.Identity.SigningKeyId))
+                    throw new InvalidDataException("The archive signer is already revoked on this computer.");
+                if (previous.Identity.VaultId == candidate.Identity.VaultId)
+                {
+                    foreach (var key in previous.RevokedKeys)
+                        if (!candidate.RevokedKeys.Contains(key))
+                            candidate.RevokedKeys.Add(key);
+                    foreach (var record in candidate.Records.Where(r => candidate.RevokedKeys.Contains(r.Signature!.KeyId)))
+                    {
+                        if (!previous.RevokedCopies.TryGetValue(record.RecordId, out var hash) || hash != CopyHash(record))
+                            throw new InvalidDataException("Import would restore an untrusted revoked record.");
+                        candidate.RevokedCopies[record.RecordId] = hash;
+                    }
+                }
+
+                var backup = ReadBounded(FilePath);
+                try
+                {
+                    Publish(FilePath + ".before-import-" + Guid.NewGuid().ToString("N"), backup);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(backup);
+                }
+            }
+
+            SetMaster(candidate, master);
+            Save(candidate);
+        }
+    }
+}
