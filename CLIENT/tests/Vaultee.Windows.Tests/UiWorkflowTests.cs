@@ -41,7 +41,6 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/password-age-report-menu-and-dialog", PasswordAgeReportDialog);
         TestRunner.Add("ui/password-age-tray-alert-warning-and-lock", PasswordAgeTrayAlert);
         TestRunner.Add("ui/revoked-cert-warns-on-add-and-edit-but-allows-read", RevokedCertWarnsOnAddAndEdit);
-        TestRunner.Add("ui/software-exportable-cert-warns-on-unlock", SoftwareExportableCertWarnsOnUnlock);
         TestRunner.Add("ui/close-to-tray-on-main-and-unlock-forms", CloseToTrayOnMainAndUnlock);
         TestRunner.Add("ui/unlock-form-refresh-and-certificate-persistence", UnlockFormRefreshAndPersistence);
         TestRunner.Add("ui/about-and-install-forms-behavior", AboutAndInstallFormsBehavior);
@@ -363,7 +362,6 @@ internal static class UiWorkflowTests
         using var fixture = new WorkflowTests.Fixture();
         fixture.Add("synthetic entry");
         using var main = new MainForm(fixture.Controller);
-        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         Show(main);
         var fileMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "File");
         var fileUnlock = fileMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Unlock");
@@ -473,7 +471,7 @@ internal static class UiWorkflowTests
         SessionSecurity.Lock();
         using (var main = new MainForm(fixture.Controller, showLoginOnStart: true))
         {
-            main.SoftwareCertificateWarningHandler = (_, _, _) => { };
+
             try
             {
                 Show(main);
@@ -1111,7 +1109,6 @@ internal static class UiWorkflowTests
         SaveWithAge("secret-old-corp", 45);
         SaveWithAge("secret-soon-mail", 27);
         using var main = new MainForm(fixture.Controller);
-        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         try
         {
             // Keep initial Shown from using DateTimeOffset.UtcNow by locking briefly or testing CheckPasswordAgeAlert directly.
@@ -1234,56 +1231,6 @@ internal static class UiWorkflowTests
         Assert.Equal(3, warnings.Count);
     }
 
-    private static void SoftwareExportableCertWarnsOnUnlock()
-    {
-        Interactive();
-        using var f = new WorkflowTests.Fixture();
-        f.Add("Test Account");
-
-        SessionSecurity.Lock();
-        using var main = new MainForm(f.Controller, showLoginOnStart: true);
-        var warnings = new List<string>();
-        main.SoftwareCertificateWarningHandler = (_, msg, _) => warnings.Add(msg);
-        try
-        {
-            Show(main);
-            // 1. Default test certs are software + exportable -> must warn on unlock while still unlocking.
-            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
-            Application.DoEvents();
-            Assert.False(SessionSecurity.IsLocked, "Vault should still unlock after software-cert warning.");
-            Assert.Equal(1, warnings.Count);
-            Assert.True(warnings[0].Contains("software certificate", StringComparison.OrdinalIgnoreCase), "Warning must mention software certificate.");
-            Assert.True(warnings[0].Contains("PKI smart card", StringComparison.OrdinalIgnoreCase), "Warning must recommend hardware-backed PKI card.");
-            Assert.True(warnings[0].Contains("not recommended", StringComparison.OrdinalIgnoreCase), "Warning must state software certificate is not recommended.");
-
-            // 2. Hardware-backed non-exportable certs -> must NOT warn on unlock.
-            SessionSecurity.Lock();
-            Application.DoEvents();
-            f.Controller.KeyProtectionInspector = _ => new CertificateSelector.PrivateKeyProtectionInfo(IsHardwareBacked: true, IsExportable: false);
-            main.RestoreFromTray();
-            Application.DoEvents();
-            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
-            Application.DoEvents();
-            Assert.False(SessionSecurity.IsLocked, "Vault should unlock cleanly with hardware cert.");
-            Assert.Equal(1, warnings.Count);
-
-            // 3. Non-exportable software key -> must NOT warn (warning targets exportable software keys).
-            SessionSecurity.Lock();
-            Application.DoEvents();
-            f.Controller.KeyProtectionInspector = _ => new CertificateSelector.PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: false);
-            main.RestoreFromTray();
-            Application.DoEvents();
-            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
-            Application.DoEvents();
-            Assert.False(SessionSecurity.IsLocked, "Vault should unlock cleanly with non-exportable key.");
-            Assert.Equal(1, warnings.Count);
-        }
-        finally
-        {
-            SessionSecurity.Unlock(() => { });
-            Application.DoEvents();
-        }
-    }
 
     private static void CloseToTrayOnMainAndUnlock()
     {
@@ -1291,7 +1238,6 @@ internal static class UiWorkflowTests
         using var f = new WorkflowTests.Fixture();
         f.Add("Entry");
         using var main = new MainForm(f.Controller);
-        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         try
         {
             Show(main);
@@ -1331,7 +1277,6 @@ internal static class UiWorkflowTests
         f.Controller.SaveSettings();
         SessionSecurity.Lock();
         using var main = new MainForm(f.Controller, showLoginOnStart: true);
-        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         try
         {
             Show(main);

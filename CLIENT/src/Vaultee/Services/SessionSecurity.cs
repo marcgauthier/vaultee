@@ -88,7 +88,7 @@ internal static class SessionSecurity
         }
     }
 
-    internal static void RequireCardMonitoring(SmartCardMonitor monitor, CancellationToken? unlockAttempt = null)
+    internal static void RequireCardMonitoring(SmartCardMonitor monitor, CancellationToken? unlockAttempt = null, bool requireUsb = false)
     {
         lock (Gate)
         {
@@ -104,7 +104,7 @@ internal static class SessionSecurity
             }
 
             var snapshot = monitor.Status;
-            if (!snapshot.Healthy || !snapshot.CardPresent)
+            if (!snapshot.Healthy || !snapshot.CardPresent || (requireUsb && snapshot.SoleUsbReader is null))
                 throw new SmartCardMonitoringException();
 
             bool StillMonitored()
@@ -114,9 +114,9 @@ internal static class SessionSecurity
             }
 
             if (unlockAttempt.HasValue)
-                _unlockCardGuard ??= StillMonitored;
+                _unlockCardGuard = _unlockCardGuard is null || requireUsb ? StillMonitored : _unlockCardGuard;
             else
-                _cardGuard ??= StillMonitored;
+                _cardGuard = _cardGuard is null || requireUsb ? StillMonitored : _cardGuard;
         }
     }
 
@@ -149,9 +149,21 @@ internal static class SessionSecurity
     }
     public static void Unlock(Action verifyCertificates) => Unlock(_ => verifyCertificates());
 
+    internal static bool TryRunDuringUnlock(CancellationToken attempt, Action action)
+    {
+        lock (Gate)
+        {
+            if (_unlockAttempt?.Token != attempt || attempt.IsCancellationRequested)
+                return false;
+            action();
+            return true;
+        }
+    }
+
     public static void Unlock(Action<CancellationToken> verifyCertificates)
     {
         long generation;
+        bool completed = false;
         using var attempt = new CancellationTokenSource();
         lock (Gate)
         {
@@ -178,14 +190,23 @@ internal static class SessionSecurity
                     _locked = false;
                 }
                 _cardGuard ??= _unlockCardGuard;
+                completed = true;
             }
         }
         finally
         {
             lock (Gate)
             {
-                _unlockAttempt = null;
-                _unlockCardGuard = null;
+                try
+                {
+                    if (!completed)
+                        attempt.Cancel();
+                }
+                finally
+                {
+                    _unlockAttempt = null;
+                    _unlockCardGuard = null;
+                }
             }
         }
         Unlocked?.Invoke(null, EventArgs.Empty);

@@ -71,6 +71,12 @@ public sealed class SettingsForm : Form
             foreach (var cert in certificates)
                 cert.Dispose();
         }
+        bool hardwareBound = controller.RequiresHardwareEnrollment && controller.Store.Exists;
+        if (hardwareBound)
+        {
+            enc.Enabled = sign.Enabled = recovery.Enabled = false;
+            enc.AccessibleDescription = sign.AccessibleDescription = recovery.AccessibleDescription = "Assigned during hardware enrollment.";
+        }
         var ttl = new NumericUpDown
         {
             Name = "PinCacheMinutes",
@@ -130,20 +136,23 @@ public sealed class SettingsForm : Form
         }
         save.Click += (_, _) =>
         {
-            if (((Item)enc.SelectedItem!).Id is null)
+            if (!hardwareBound && ((Item)enc.SelectedItem!).Id is null)
             {
-                NotifyError("Select an encryption certificate.");
+                NotifyError("Select a hardware-backed encryption certificate (smart card or TPM).");
                 return;
             }
-            if (((Item)sign.SelectedItem!).Id is null)
+            if (!hardwareBound && ((Item)sign.SelectedItem!).Id is null)
             {
-                NotifyError("Select a signing certificate.");
+                NotifyError("Select a hardware-backed signing certificate (smart card or TPM).");
                 return;
             }
 
-            controller.Settings.EncThumbprint = ((Item)enc.SelectedItem!).Id;
-            controller.Settings.SignThumbprint = ((Item)sign.SelectedItem!).Id;
-            controller.Settings.RecoveryThumbprint = ((Item)recovery.SelectedItem!).Id;
+            if (!hardwareBound)
+            {
+                controller.Settings.EncThumbprint = ((Item)enc.SelectedItem!).Id;
+                controller.Settings.SignThumbprint = ((Item)sign.SelectedItem!).Id;
+                controller.Settings.RecoveryThumbprint = ((Item)recovery.SelectedItem!).Id;
+            }
             controller.Settings.PinCacheMinutes = (int)ttl.Value;
             controller.Settings.IdleLockMinutes = (int)idle.Value;
             controller.Settings.PasswordMaxAgeDays = (int)maxAge.Value;

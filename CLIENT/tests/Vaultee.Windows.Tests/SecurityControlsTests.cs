@@ -654,6 +654,24 @@ internal static class SecurityControlsTests
         Assert.Equal(32, icon.Width);
         Assert.Equal(32, icon.Height);
 
+        // The Windows shell needs icon resources before WinForms creates a window.
+        using var embedded = Icon.ExtractAssociatedIcon(typeof(FormAppearance).Assembly.Location)
+            ?? throw new TestFailureException("The Windows shell could not extract the Vaultee icon.");
+        using var pixels = embedded.ToBitmap();
+        int blue = Color.FromArgb(24, 152, 255).ToArgb();
+        int white = Color.FromArgb(240, 245, 252).ToArgb();
+        bool foundBlue = false, foundWhite = false;
+        for (int y = 0; y < pixels.Height; y++)
+        {
+            for (int x = 0; x < pixels.Width; x++)
+            {
+                int pixel = pixels.GetPixel(x, y).ToArgb();
+                foundBlue |= pixel == blue;
+                foundWhite |= pixel == white;
+            }
+        }
+        Assert.True(foundBlue && foundWhite, "The embedded Windows icon must display the blue-and-white Vaultee V.");
+
         using var logo = FormAppearance.LoadLogo();
         Assert.NotNull(logo);
         Assert.True(logo.Width > 100 && logo.Height > 50, "Embedded Vaultee logo bitmap must load with expected dimensions.");

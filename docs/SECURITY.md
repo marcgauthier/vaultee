@@ -2,6 +2,10 @@
 
 Vaultee stores passwords and secure notes locally on Windows. There is no server, automatic synchronization, or server administrator who can reset access. Manual encrypted exports provide transfer and backup.
 
+New vaults require a PKI card in a monitored USB reader or a TPM 2.0 key. The DPAPI-protected vault snapshot records the enrolled mode and certificates. The TPM's Platform Crypto Provider protects the non-exportable private key and enforces its usage PIN. Vaultee enters that PIN into Windows using a temporary cleared buffer, challenges the enrolled key on each unlock, and releases its authorized key handle when the session locks. A wrong or missing PIN and unavailable hardware leave the vault locked. The public certificate in the Windows Personal store can be exported independently of the private key.
+
+Portable archives omit the hardware binding. Restore verifies the source signature, recovery phrase, and each record PIN, then re-encrypts and signs records for the already enrolled destination. If the TPM key or vault PIN is lost, an export wrapped to an independent recovery card remains recoverable with that card, the phrase, and the record PINs.
+
 ## How a password or note is protected
 
 The protections combine Windows protection, record encryption, a smart-card private key, a vault master secret, and a record PIN. They are not three successive encryption passes with a password, certificate, and PIN.
@@ -32,11 +36,9 @@ The certificate contains a public key and identifies its matching private key. T
 
 A newly issued certificate does not automatically unlock records protected by an older certificate. Vaultee also identifies wrapping certificates by their certificate fingerprint; retaining only an unrelated replacement certificate is insufficient.
 
-Session unlock verifies a fresh RSA-PSS challenge with the active signing key identified in the DPAPI-protected snapshot. Signing-key replacement requires proof from both the proposed key and the current vault authority. Importing a different vault identity or signing authority also requires authorization from the destination's current authority before backup and replacement.
+Session unlock challenges the enrolled private key with fresh RSA-PSS and RSA-OAEP operations. TPM unlock requires the vault PIN on each attempt. The destination hardware enrollment remains in force on restore.
 
-If the active signer is unavailable or locally revoked, recovery requires an independently entered 12-word phrase matching the current vault verifier and a successful RSA-OAEP-SHA256 challenge with a selected primary or recovery private key. For a populated vault, the certificate fingerprint must occur in a verified record's wrapping information. For an empty vault, the phrase supplies the vault binding and the selected encryption or recovery key must still complete the challenge. Locally revoked signing keys are ineligible as recovery credentials even when the same key has encryption usage. A lock event during the challenge invalidates the unlock attempt.
-
-When the vault unlocks, Vaultee inspects the selected certificates' private-key storage providers (CNG/CSP). If any selected certificate is a software certificate with an exportable private key, Vaultee warns the user that using a software certificate instead of a hardware-backed certificate (such as a PKI smart card) is not recommended, while still permitting unlock.
+Vaultee only uses hardware-backed certificates: smart-card (PKI) certificates and TPM certificates. Every other certificate on the system is ignored — it is not listed for selection and cannot enroll a vault, unlock, encrypt, or sign. TPM keys are verified through the Platform Crypto Provider; smart-card keys additionally require healthy reader monitoring with a card present. There is no software-certificate fallback.
 
 When the vault unlocks or reloads certificates, Windows checks the selected certificates' CRL or OCSP endpoints in the background. Certificate-dependent saves, export, renewal, and signer enrollment wait for the relevant checks to finish. Vaultee checks again at file replacement and retains confirmed revocations across certificate refresh and session lock for the running process. A completed unavailable check permits offline work unless Vaultee already confirmed revocation. Existing records can still be read and migrated to usable replacement certificates.
 
@@ -67,6 +69,8 @@ Vaultee records retry-state initialization before accepting a PIN. A missing ini
 Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer.
 
 Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](MANUAL.md#mark-signing-key-compromised).
+
+The record list and details show a warning when the record's signer appears in the local vault's revoked-key list. Vaultee derives the warning from the verified snapshot. It still requires the record to match the exact copy retained at revocation and enforces the usual decryption and PIN checks.
 
 ## Lost cards, replacement certificates, and recovery
 
@@ -103,6 +107,8 @@ The local `.previous` and `.before-import-*` backup files remain DPAPI-bound to 
 
 ## Limits and validation
 
+The Start Menu shortcut and Installed Apps entry use the icon embedded in the installed executable. The icon travels with the executable as part of the single-file release.
+
 These protections do not make a compromised Windows session or computer safe. Other applications can read a password while it is on the live clipboard. Clipboard clearing, history/cloud exclusion flags, capture exclusion, session cancellation, and locked secret buffers reduce exposure but do not defeat every privileged inspection or capture path. Not every copy made by UI controls or cryptographic providers can be erased by the application.
 
 Protect the Windows account, cards, recovery private keys, recovery phrase, and backups. Keep recovery material separately from the computer and verify recovery with a disposable test vault before relying on it.
@@ -127,7 +133,7 @@ Once the main vault window opens, Vaultee locks after five minutes without keybo
 
 The background PC/SC watcher starts before vault setup or unlock. Windows card removal and occupied-reader disconnect events invalidate the session on the watcher thread. Loss of monitoring also invalidates sessions and unlock attempts that require a card. Vaultee blocks new secret operations, cancels active ones, and clears cached PINs independently of the UI. Closing secret windows, clearing the main list, and clearing Vaultee-owned clipboard data depend on the UI thread responding. Copies already pasted into other applications remain under those applications' control.
 
-Card-backed and unidentified keys require a successful reader snapshot with a card present. Vaultee checks the monitor before key verification and checks the same monitoring generation again before opening the session. A backend failure discards the PC/SC context and triggers a retry. A fresh snapshot restores eligibility for explicit unlock. Vaultee verifies known Windows software and TPM providers before allowing use without a reader. If a session later uses a card-backed or unidentified key, monitoring remains required until the session locks. The reader snapshot tracks presence across readers, and the private-key challenge proves possession of the selected key. The Windows provider controls whether the challenge prompts for a fresh card PIN.
+PKI enrollment and unlock require one present card in a monitored USB reader. Vaultee opens the enrolled key containers for that reader and verifies the private-key challenges. It checks the monitoring generation again before opening the session. A backend failure discards the PC/SC context and triggers a retry. A fresh snapshot restores eligibility for explicit unlock. If a TPM session uses a recovery card, monitoring remains required until the session locks. The Windows card provider controls whether the challenge prompts for a fresh card PIN.
 
 File > Save deployment security report writes JSON with the application/runtime/Windows versions, architecture, selected binary versions and SHA-256 hashes, diagnostics environment observation, Windows FIPS policy observation, selected certificate algorithm/validity/key-size metadata, and synthetic DPAPI/locked-memory probe results. No vault is read and no card private-key operation is requested. It excludes account names, vault paths, certificate subjects/thumbprints, PINs, passwords and private keys. Treat deployment inventory as operational information when sharing it.
 
@@ -143,4 +149,4 @@ The independent diagnostic compares a native call with Microsoft's ProtectedData
 
 A lock notification clears the main list/search and hides the main window from the desktop/taskbar while retaining its tray icon. Owned managed dialogs are canceled, and secret dialogs continue to use session cancellation and clearing. UI visibility changes occur when the UI thread processes the notification; background invalidation still cancels operation tokens independently.
 
-Tray **Show** and double-click open the Login window. **Unlock vault** checks the desktop and requires a private-key challenge from the active signer or the recovery procedure above. Failed or interrupted verification leaves the session locked. A card provider can reuse cached PIN authorization for the challenge.
+Tray **Show** and double-click open the Login window. **Unlock vault** checks the desktop and requires fresh proof from the enrolled hardware key. Failed or interrupted verification leaves the session locked. A card provider can reuse cached PIN authorization for the challenge.

@@ -119,9 +119,11 @@ Record the staged executable's name, Windows build, and pass/fail status for eac
 
 ## Run real-card tests
 
+Run `hardware/tpm-enrollment-and-restart` with `VAULTEE_TEST_TPM=1` and `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` on a disposable TPM 2.0 test profile. It creates a disposable TPM key and vault, checks wrong-PIN rejection after reopening and relocking, and verifies export and restore. Failed PIN attempts can count toward the device's TPM lockout threshold.
+
 These cases require Windows DPAPI and dedicated test smart cards with available private keys. They create only temporary synthetic vaults, never operate on the user's real vault, never export private keys and never print recovery phrases. Windows/provider PIN prompts are expected.
 
-Set VAULTEE_TEST_HARDWARE=1, VAULTEE_TEST_FILTER=hardware/, VAULTEE_TEST_CARD_ENC_THUMBPRINT and VAULTEE_TEST_CARD_SIGN_THUMBPRINT. Optionally set VAULTEE_TEST_CARD_RECOVERY_THUMBPRINT. The renewal case also requires VAULTEE_TEST_CARD_NEW_ENC_THUMBPRINT for a different certificate. Once hardware testing is opted in, missing configuration is a failure rather than a silent software-key substitution.
+Set VAULTEE_TEST_HARDWARE=1, VAULTEE_TEST_FILTER=hardware/, VAULTEE_TEST_CARD_ENC_THUMBPRINT and VAULTEE_TEST_CARD_SIGN_THUMBPRINT. Optionally set VAULTEE_TEST_CARD_RECOVERY_THUMBPRINT. Keep the primary card inserted in its USB reader. The reseal case verifies that changing preferences cannot replace the enrolled card. Once hardware testing is opted in, missing configuration is a failure rather than a silent software-key substitution.
 
 ## Manual acceptance that automation cannot certify here
 
@@ -198,7 +200,7 @@ The signed-publish script passed seven staging and verification checks with simu
 
 ## Menu and dialog coverage tests
 
-The `UiCoverageTests` suite (31 tests) covers menu wiring and dialog behaviors the workflow suites never clicked: File-menu recovery sheet/License/generator/settings, Items-menu delete confirmation (both choices), signer revocation, password/note copying, signer enrollment, encryption renewal and phrase rotation with its new sheet. It also covers recovery-sheet print rendering (including tiny printable areas and the locked-session guard), URL-launch failure handling, first-run creation errors without certificates, production import-dialog signer choice and replacement confirmation, deployment report path validation, export filename shape, self-removal command escaping, unlock-form certificate disposal, settings certificate disposal and validation, invalid phrase entry, controller certificate disposal, and entry-point argument parsing.
+The `UiCoverageTests` suite (31 tests) covers menu wiring and dialog behaviors the workflow suites never clicked: File-menu recovery sheet/License/generator/settings, Items-menu delete confirmation (both choices), signer revocation, password/note copying, signer enrollment, encryption renewal and phrase rotation with its new sheet. It also covers recovery-sheet print rendering (including tiny printable areas and the locked-session guard), URL-launch failure handling, first-run creation errors without certificates, production import-dialog signer choice and replacement confirmation, deployment report path validation, export filename shape, self-removal command escaping, unlock-form certificate disposal, settings certificate disposal and validation, invalid phrase entry, and controller certificate disposal. Hardware enforcement is unit-tested in Core (`certs/hardware-backing-required`); all Windows suites run with the `AllowNonHardwareKeysForTests` bypass since they use synthetic certificates.
 
 Confirmations and error dialogs use internal test hooks (`MainForm.ConfirmHandler`, `FirstRunForm.ErrorHandler`, `VaultImportDialogs.ConfirmMessage`) that default to the production `MessageBox` calls; production behavior is unchanged. Native file pickers, the print dialog itself, browser launching, single-instance mutex handling, and the install/uninstall UI flows remain manual acceptance: they need real user interaction or machine state that automation cannot drive.
 

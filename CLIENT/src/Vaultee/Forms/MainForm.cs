@@ -16,13 +16,14 @@ public sealed class MainForm : Form
     private bool ageAlertShownInSession;
     private bool allowExit;
     private readonly FlowLayoutPanel quickActions = new() { AutoSize = true, Anchor = AnchorStyles.Right, WrapContents = false, Margin = new Padding(0, 10, 0, 0) };
-    private readonly ImageList rowSpacing = new() { ImageSize = new Size(1, 34) };
+    private readonly ImageList rowImages = new() { ImageSize = new Size(18, 34), ColorDepth = ColorDepth.Depth32Bit };
     private readonly ListView list = new()
     {
         Dock = DockStyle.Fill,
         View = View.Details,
         FullRowSelect = true,
-        MultiSelect = false
+        MultiSelect = false,
+        ShowItemToolTips = true
     };
     private readonly TextBox search = new()
     {
@@ -84,7 +85,14 @@ public sealed class MainForm : Form
         ClientSize = new Size(832, 650);
         MinimumSize = new Size(720, 560);
         Padding = new Padding(16, 0, 16, 12);
-        list.SmallImageList = rowSpacing;
+        using (var warning = new Bitmap(rowImages.ImageSize.Width, rowImages.ImageSize.Height))
+        {
+            using (var graphics = Graphics.FromImage(warning))
+                graphics.DrawIcon(SystemIcons.Warning, new Rectangle(0, 8, 18, 18));
+            rowImages.Images.Add("CompromisedSigner", warning);
+            _ = rowImages.Handle; // Copy the image before disposing the source bitmap.
+        }
+        list.SmallImageList = rowImages;
         list.BorderStyle = BorderStyle.None;
         list.HideSelection = false;
         FormAppearance.StyleList(list);
@@ -145,15 +153,21 @@ public sealed class MainForm : Form
             using var settings = new SettingsForm(controller);
             settings.ShowDialog(this);
         });
-        Action(file.DropDownItems, "Enroll selected signing certificate…", () =>
+        if (!controller.RequiresHardwareEnrollment)
         {
-            if (Confirm("Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel) == DialogResult.OK)
-                controller.EnrollSelectedSigner(() => VaultImportDialogs.ReadPhrase(this, null, true));
-        });
+            Action(file.DropDownItems, "Enroll selected signing certificate…", () =>
+            {
+                if (Confirm("Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel) == DialogResult.OK)
+                    controller.EnrollSelectedSigner(() => VaultImportDialogs.ReadPhrase(this, null, true));
+            });
+        }
         Action(file.DropDownItems, "Renew record encryption…", () =>
         {
             if (Confirm("Re-encrypt every record to the certificates selected in Settings? All old keys and record PINs are required.", "Renew encryption", MessageBoxButtons.OKCancel) == DialogResult.OK)
+            {
                 controller.ResealAll(false);
+                RefreshRecords();
+            }
         });
         Action(file.DropDownItems, "Rotate recovery phrase…", () =>
         {
@@ -165,6 +179,7 @@ public sealed class MainForm : Form
                 "Rotate recovery", MessageBoxButtons.OKCancel) != DialogResult.OK)
                 return;
             var phrase = controller.ResealAll(true);
+            RefreshRecords();
             status.Text = $"Recovery phrase rotated · {controller.ListRecords().Count} record(s) re-encrypted.";
             using var sheet = new RecoverySheetForm(phrase);
             sheet.ShowDialog(this);
@@ -217,7 +232,10 @@ public sealed class MainForm : Form
         {
             var id = Selected();
             if (Confirm("Block this signing key for all future writes? Existing exact verified copies remain readable. Transfer updated revocations to other computers manually.", "Revoke signer", MessageBoxButtons.OKCancel) == DialogResult.OK)
+            {
                 controller.RevokeSigner(id);
+                RefreshRecords();
+            }
         }
         void CopyUsernameAction()
         {
@@ -500,6 +518,11 @@ public sealed class MainForm : Form
 
     private void UnlockVaultWithCertificates(string? encThumbprint, string? signThumbprint)
     {
+        if (controller.RequiresHardwareEnrollment)
+        {
+            UnlockVault();
+            return;
+        }
         if (string.IsNullOrWhiteSpace(encThumbprint) || string.IsNullOrWhiteSpace(signThumbprint))
         {
             MessageBox.Show(unlockForm, "Select encryption and signing certificates.", "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -529,7 +552,15 @@ public sealed class MainForm : Form
         SessionSecurity.Unlock(attempt =>
         {
             controller.ReloadCertificates();
-            controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(unlockForm, attempt, true), attempt);
+            if (controller.ReadHardwareBinding()?.Mode == VaultHardwareBinding.Tpm)
+            {
+                TpmVaultKey.RequireAvailable();
+                using var pinDialog = new PinDialog(PinDialogMode.Access, "your TPM vault", vaultPin: true, unlockAttempt: attempt);
+                using var pin = pinDialog.ShowDialog(unlockForm) == DialogResult.OK ? pinDialog.TakeResult() : null;
+                controller.VerifyTpmUnlock(pin ?? throw new OperationCanceledException(), attempt);
+            }
+            else
+                controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(unlockForm, attempt, true), attempt);
         });
         unlockForm.HideToTray();
         ApplyUnlockedPresentation();
@@ -540,32 +571,14 @@ public sealed class MainForm : Form
         WindowState = FormWindowState.Normal;
         Activate();
         UpdateTrayToggle();
-        WarnIfSoftwareExportableCertificates();
         ageAlertShownInSession = false;
         Run(() => CheckPasswordAgeAlert());
         ageCheckTimer.Start();
     }
 
-    private void WarnIfSoftwareExportableCertificates()
-    {
-        var roles = controller.GetSoftwareExportableSelectedCertificateRoles();
-        if (roles.Count == 0)
-            return;
-        string roleList = string.Join(", ", roles);
-        string message =
-            $"Warning: Your selected {roleList} certificate(s) use a software certificate with an exportable private key.\n\n" +
-            "Using a software certificate instead of a hardware-backed certificate (such as a PKI smart card) is not recommended, " +
-            "because an exportable software private key can be copied or extracted from this computer.";
-        if (SoftwareCertificateWarningHandler is not null)
-            SoftwareCertificateWarningHandler(this, message, "Vaultee — Software certificate warning");
-        else
-            MessageBox.Show(this, message, "Vaultee — Software certificate warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-    }
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<IWin32Window, string, string>? RevocationWarningHandler { get; set; }
-    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    internal Action<IWin32Window, string, string>? SoftwareCertificateWarningHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<IWin32Window, string, string>? PinLockoutWarningHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -614,6 +627,10 @@ public sealed class MainForm : Form
         {
             MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
+        catch (TpmUnavailableException ex)
+        {
+            MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
         catch (RevocationCheckPendingException ex)
         {
             MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -637,17 +654,27 @@ public sealed class MainForm : Form
 
     private void RefreshRecords()
     {
+        var selectedId = list.SelectedItems.Count == 1 ? (string?)list.SelectedItems[0].Tag : null;
         list.Items.Clear();
         try { SessionSecurity.RequireUnlocked(); }
         catch (InvalidOperationException) { status.Text = "Locked · choose Unlock vault to continue"; return; }
-        foreach (var item in controller.ListRecords().Where(r => string.Join(" ", r.Name, r.Url, r.Username).Contains(search.Text, StringComparison.OrdinalIgnoreCase)))
+        foreach (var (item, hasCompromisedSigner) in controller.ListRecordEntries())
         {
+            if (!string.Join(" ", item.Name, item.Url, item.Username).Contains(search.Text, StringComparison.OrdinalIgnoreCase))
+                continue;
             var row = new ListViewItem(new[] { item.Name, item.Url, item.Username })
             {
                 Tag = item.RecordId
             };
+            if (hasCompromisedSigner)
+            {
+                row.ImageKey = "CompromisedSigner";
+                row.ToolTipText = "Signing key marked compromised.";
+            }
             row.BackColor = FormAppearance.RowBackground(list.Items.Count);
             list.Items.Add(row);
+            if (item.RecordId == selectedId)
+                row.Selected = true;
         }
 
         status.Text = "Saved locally · " + controller.Store.FilePath;
@@ -670,8 +697,10 @@ public sealed class MainForm : Form
         if (mode != RecordMode.View)
             controller.EnsureSelectedCertificatesNotRevokedForWrite();
         using var lease = controller.Lease.Acquire();
-        using var record = mode == RecordMode.Add ? null : controller.OpenRecord(recordId!, lease);
-        using var dialog = new RecordDialog(mode, record, clipboard, controller.Settings.DefaultPasswordLength, note, controller.Settings.EffectivePasswordRevealSeconds());
+        bool hasCompromisedSigner = false;
+        using var record = mode == RecordMode.Add ? null : controller.OpenRecord(recordId!, lease, out hasCompromisedSigner);
+        using var dialog = new RecordDialog(mode, record, clipboard, controller.Settings.DefaultPasswordLength, note,
+            controller.Settings.EffectivePasswordRevealSeconds(), hasCompromisedSigner);
         if (dialog.ShowDialog(owner ?? this) == DialogResult.OK && dialog.Result is not null)
         {
             controller.StageSave(dialog.Result);
@@ -682,14 +711,42 @@ public sealed class MainForm : Form
     internal static bool ImportVault(Form owner, AppController controller, IVaultImportDialogs? dialogs = null)
     {
         dialogs ??= new VaultImportDialogs();
-        using var lease = controller.Lease.Acquire();
+        using var lease = controller.RequiresHardwareEnrollment ? null : controller.Lease.Acquire();
         string? file = dialogs.SelectFile(owner);
         if (file is null)
             return false;
         using var sourceSigner = dialogs.SelectSigner(owner, controller.SignCert);
         if (sourceSigner is null)
             return false;
-        var candidate = controller.ReadImport(file, sourceSigner);
+        LocalVaultSnapshot candidate;
+        try
+        {
+            candidate = controller.ReadImport(file, sourceSigner);
+        }
+        catch (System.Security.Cryptography.CryptographicException) when (controller.RequiresHardwareEnrollment)
+        {
+            var certificates = controller.AvailableCertificates();
+            try
+            {
+                var cards = new System.Security.Cryptography.X509Certificates.X509Certificate2Collection();
+                cards.AddRange(certificates.Cast<System.Security.Cryptography.X509Certificates.X509Certificate2>()
+                    .Where(AppController.IsCardCertificate).ToArray());
+                if (cards.Count == 0)
+                    throw;
+                var selected = System.Security.Cryptography.X509Certificates.X509Certificate2UI.SelectFromCollection(cards,
+                    "Source or recovery card", "Select the card certificate that can decrypt this archive.",
+                    System.Security.Cryptography.X509Certificates.X509SelectionFlag.SingleSelection, owner.Handle);
+                if (selected.Count == 0)
+                    return false;
+                using var sourceCard = selected[0];
+                candidate = controller.ReadImport(file, sourceSigner, sourceCard);
+            }
+            finally
+            {
+                foreach (var certificate in certificates)
+                    certificate.Dispose();
+            }
+        }
         using var master = dialogs.ReadPhrase(owner);
         if (master is null)
             return false;
@@ -717,7 +774,7 @@ public sealed class MainForm : Form
             tray.Dispose();
             trayIcon.Dispose();
             clipboard.Dispose();
-            rowSpacing.Dispose();
+            rowImages.Dispose();
         }
 
         base.Dispose(disposing);

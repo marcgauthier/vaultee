@@ -19,6 +19,7 @@ internal interface ISmartCardBackend : IDisposable
     void Cancel(IntPtr context);
     uint ListReaders(IntPtr context, out string[] readers);
     uint GetStatusChange(IntPtr context, uint timeoutMs, SmartCardReaderState[] states);
+    bool IsUsbReader(IntPtr context, string readerName) => false;
 }
 
 // Pure presence transition tracker: returns true whenever any previously
@@ -78,7 +79,7 @@ internal sealed class SmartCardMonitor : IDisposable
 
     internal const string PnPNotificationReader = @"\\?PnP?\Notification";
 
-    internal sealed record Snapshot(bool Healthy, bool CardPresent, long Generation);
+    internal sealed record Snapshot(bool Healthy, bool CardPresent, long Generation, string? SoleUsbReader = null);
 
     private readonly Action<bool> onMonitoringInterrupted;
     private readonly ISmartCardBackend backend;
@@ -217,7 +218,9 @@ internal sealed class SmartCardMonitor : IDisposable
             status = new(false, false, status.Generation + 1);
             NotifyInterrupted(true);
         }
-        status = new(true, tracker.HasAnyPresentCard, status.Generation);
+        var present = presence.Where(entry => entry.Value).Select(entry => entry.Key).Take(2).ToArray();
+        status = new(true, present.Length != 0, status.Generation,
+            present.Length == 1 && backend.IsUsbReader(activeContext, present[0]) ? present[0] : null);
     }
 
     private void NotifyInterrupted(bool hadCard)
@@ -318,6 +321,17 @@ internal sealed class SmartCardMonitor : IDisposable
 
     internal sealed class WinSCardBackend : ISmartCardBackend
     {
+        public bool IsUsbReader(IntPtr context, string readerName)
+        {
+            var id = new System.Text.StringBuilder(512);
+            uint length = (uint)id.Capacity;
+            return SCardGetReaderDeviceInstanceIdW(context, readerName, id, ref length) == SCardSuccess &&
+                id.ToString().StartsWith(@"USB\", StringComparison.OrdinalIgnoreCase);
+        }
+
+        [DllImport("winscard.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern uint SCardGetReaderDeviceInstanceIdW(IntPtr context, string readerName,
+            System.Text.StringBuilder instanceId, ref uint instanceIdLength);
         private const uint SCardScopeUser = 0;
 
         public uint EstablishContext(out IntPtr context)

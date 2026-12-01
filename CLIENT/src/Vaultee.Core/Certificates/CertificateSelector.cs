@@ -38,9 +38,35 @@ public static class CertificateSelector
         Unavailable
     }
 
-    public sealed record PrivateKeyProtectionInfo(bool IsHardwareBacked, bool IsExportable)
+    // Test-only bypass for suites that use synthetic non-hardware certificates.
+    // Production always requires hardware-backed keys.
+    internal static bool AllowNonHardwareKeysForTests { get; set; }
+
+    // Hardware-only policy: TPM and smart-card keys are usable; every other
+    // provider is ignored. Unknown providers fail closed.
+    public static bool IsHardwareBackedKey(X509Certificate2 certificate)
     {
-        public bool IsSoftwareExportable => !IsHardwareBacked && IsExportable;
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (!certificate.HasPrivateKey)
+            return false;
+        try
+        {
+            using RSA? rsa = certificate.GetRSAPrivateKey();
+            if (!OperatingSystem.IsWindows())
+                return false;
+            if (rsa is RSACng cng)
+                return IsCngHardwareProvider(cng.Key);
+            if (rsa is RSACryptoServiceProvider csp)
+            {
+                var info = csp.CspKeyContainerInfo;
+                return info.HardwareDevice || info.Removable;
+            }
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
     }
 
     private const uint NCryptImplHardwareFlag = 0x00000001u;
@@ -86,49 +112,7 @@ public static class CertificateSelector
         }
     }
 
-    // Inspects whether a certificate's private key is hardware-backed (PKI smart
-    // card / TPM) and/or exportable through Windows CNG or legacy CryptoAPI CSP.
-    public static PrivateKeyProtectionInfo InspectPrivateKeyProtection(X509Certificate2 cert)
-    {
-        ArgumentNullException.ThrowIfNull(cert);
-        if (!cert.HasPrivateKey)
-            return new PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: false);
-
-        try
-        {
-            using RSA? priv = cert.GetRSAPrivateKey();
-            if (priv is null)
-                return new PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: false);
-
-            if (OperatingSystem.IsWindows())
-            {
-                if (priv is RSACng cng)
-                {
-                    CngKey key = cng.Key;
-                    bool isHardware = IsCngHardwareProvider(key);
-                    bool isExportable = IsCngExportable(key, isHardware);
-                    return new PrivateKeyProtectionInfo(isHardware, isExportable);
-                }
-                if (priv is RSACryptoServiceProvider csp)
-                {
-                    var info = csp.CspKeyContainerInfo;
-                    bool isHardware = info.HardwareDevice || info.Removable;
-                    bool isExportable = info.Exportable;
-                    return new PrivateKeyProtectionInfo(isHardware, isExportable);
-                }
-            }
-
-            // Generic managed/ephemeral RSA key is software-based and exportable.
-            return new PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: true);
-        }
-        catch (CryptographicException)
-        {
-            return new PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: false);
-        }
-    }
-
-    internal static PrivateKeyProtectionInfo ClassifyKeyProtection(bool isHardwareBacked, bool isExportable) =>
-        new(isHardwareBacked, isExportable);
+    // Hardware backing for CNG keys is evaluated by IsCngHardwareProvider.
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static bool IsCngHardwareProvider(CngKey key)
@@ -155,27 +139,6 @@ public static class CertificateSelector
             || providerName.Contains("Platform Crypto", StringComparison.OrdinalIgnoreCase)
             || providerName.Contains("Hardware", StringComparison.OrdinalIgnoreCase)
             || providerName.Contains("TPM", StringComparison.OrdinalIgnoreCase);
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static bool IsCngExportable(CngKey key, bool isHardware)
-    {
-        try
-        {
-            CngExportPolicies policy = key.ExportPolicy;
-            const CngExportPolicies ExportFlags =
-                CngExportPolicies.AllowExport
-                | CngExportPolicies.AllowPlaintextExport
-                | CngExportPolicies.AllowArchiving
-                | CngExportPolicies.AllowPlaintextArchiving;
-            return (policy & ExportFlags) != 0;
-        }
-        catch (CryptographicException)
-        {
-            // Smart-card and TPM providers commonly forbid querying export policy;
-            // hardware providers are treated as non-exportable.
-            return !isHardware && key.IsEphemeral;
-        }
     }
 
     [DllImport("ncrypt.dll", CharSet = CharSet.Unicode)]
@@ -297,6 +260,10 @@ public static class CertificateSelector
 
     public static bool IsEncryptionCandidate(X509Certificate2 cert)
     {
+        if (!AllowNonHardwareKeysForTests && !IsHardwareBackedKey(cert))
+        {
+            return false;
+        }
         if (!cert.HasPrivateKey || !IsCurrent(cert))
         {
             return false;
@@ -370,6 +337,10 @@ public static class CertificateSelector
 
     public static bool IsSigningCandidate(X509Certificate2 cert)
     {
+        if (!AllowNonHardwareKeysForTests && !IsHardwareBackedKey(cert))
+        {
+            return false;
+        }
         if (!cert.HasPrivateKey || !IsCurrent(cert))
         {
             return false;
@@ -393,14 +364,16 @@ public static class CertificateSelector
 
     // RSA-PSS-SHA256 sign/verify round-trip on the actual provider,
     // including on-card signing. On a real smart card this triggers the
-    // Windows PIN prompt; the PIN is never seen by this code. Software
+    // Windows PIN prompt; the PIN is never seen by this code. Synthetic-key
     // tests cannot prove card support; deployed cards need this check.
-    public static bool TestRsaPssSha256(X509Certificate2 cert)
+    public static bool TestRsaPssSha256(X509Certificate2 cert) => TestRsaPssSha256(cert, c => c.GetRSAPrivateKey());
+
+    public static bool TestRsaPssSha256(X509Certificate2 cert, Func<X509Certificate2, RSA?> openKey)
     {
         try
         {
             using RSA? pub = cert.GetRSAPublicKey();
-            using RSA? priv = cert.GetRSAPrivateKey();
+            using RSA? priv = openKey(cert);
             if (pub is null || priv is null || pub.KeySize < 2048 || pub.KeySize > 4096)
             {
                 return false;
@@ -475,12 +448,14 @@ public static class CertificateSelector
     // Wrap/unwrap round-trip proving RSA-OAEP-SHA256 support, including
     // on-card decryption. On a real smart card this triggers the Windows
     // PIN prompt; the PIN is never seen by this code.
-    public static bool TestRsaOaepSha256(X509Certificate2 cert)
+    public static bool TestRsaOaepSha256(X509Certificate2 cert) => TestRsaOaepSha256(cert, c => c.GetRSAPrivateKey());
+
+    public static bool TestRsaOaepSha256(X509Certificate2 cert, Func<X509Certificate2, RSA?> openKey)
     {
         try
         {
             using RSA? pub = cert.GetRSAPublicKey();
-            using RSA? priv = cert.GetRSAPrivateKey();
+            using RSA? priv = openKey(cert);
             if (pub is null || priv is null)
             {
                 return false;

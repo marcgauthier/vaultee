@@ -9,7 +9,7 @@ Vaultee is a standalone Windows password and secure-note vault with builds for .
 ### Requirements
 - Windows 10/11 (x64 or ARM64)
 - Install the Desktop Runtime that matches your Vaultee build from [DOWNLOAD.md](DOWNLOAD.md). [Download .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) · [Download .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
-- A usable encryption and signing certificate in your Windows current-user certificate store (for example, an Entrust or other supported smart card/reader)
+- A supported PKI card and USB reader, or TPM 2.0 with the Windows Platform Crypto Provider
 
 Run the downloaded executable directly or use `/install` from a regular terminal under your own Windows account. Vaultee supports both launch methods and `/uninstall` with standard-user privileges. Installation writes to your profile and current-user registry. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
 
@@ -23,15 +23,19 @@ Run `Vaultee.exe` with any of the following optional arguments:
 | `/uninstall` (or `--uninstall`) | Removes the per-user installation, Start Menu shortcut, startup entry, and Installed Apps entry. Your encrypted vault data in `%LOCALAPPDATA%\Vaultee` is **not** deleted. |
 | `--tray` | Starts Vaultee locked and hidden in the Windows system tray. The **Login** window appears the first time you show Vaultee from the tray. |
 
+The Vaultee executable includes the blue-and-white **V** shield used by its Start Menu shortcut. To refresh an existing shortcut, close Vaultee and run the updated executable with `/install`.
+
 ---
 
 ## 2. First-Run Setup
 
-When no vault exists yet in `%LOCALAPPDATA%\Vaultee\vault.vlt`, Vaultee opens the **Welcome to Vaultee** setup window:
+When no vault exists in `%LOCALAPPDATA%\Vaultee\vault.vlt`, choose **PKI card via USB reader** (the default) or **TPM-backed private store**.
 
-- **Certificates…**: Opens **Settings** so you can choose your **Encryption**, **Signing**, and optional **Recovery** certificates before creating or importing a vault.
-- **Create vault**: Tests RSA-OAEP decryption and RSA-PSS signing with your selected certificates, creates a fresh encrypted vault, and displays your **12-word Recovery Sheet**. Print or write down the recovery phrase and store it safely offline.
-- **Import vault…**: Imports a portable `.vaultee` backup exported from another computer (see [Import encrypted vault…](#import-encrypted-vault)).
+- **PKI card via USB reader.** Insert your card, refresh the certificate list if needed, and choose its encryption and signing certificates. A certificate that supports both roles can be selected twice. Keep only the primary card inserted when creating or unlocking the vault. Windows handles the card PIN prompt.
+- **TPM-backed private store.** Vaultee checks for TPM 2.0 and asks you to enter and confirm a six-digit vault PIN. Windows creates the non-exportable key and its certificate under your user account. This PIN is separate from Windows Hello and the PIN on each record.
+- Both methods support an optional independent PKI recovery certificate. Vaultee shows the **12-word Recovery Sheet** after creation. To restore an encrypted export, first enroll hardware and then use **File → Import encrypted vault…**.
+
+Vault creation requires usable hardware. An existing file with an unsupported format or missing enrollment is left in place.
 
 ---
 
@@ -39,11 +43,9 @@ When no vault exists yet in `%LOCALAPPDATA%\Vaultee\vault.vlt`, Vaultee opens th
 
 Whenever you restart Vaultee on an existing vault—or restore Vaultee after it has locked—the password list stays hidden and Vaultee opens the **Vaultee — Login** window:
 
-- **Encryption certificate**: Dropdown listing eligible encryption certificates from your current-user Windows store (pre-selected from your saved settings).
-- **Signing certificate**: Dropdown listing eligible signing certificates (pre-selected from your saved settings).
-- **Refresh certificates**: Re-scans the Windows certificate store (use this if you inserted your smart card after the window opened).
-- Choose **Unlock vault** with the vault's active signing certificate selected. Its private key must sign a fresh challenge before the list opens. Windows may prompt for the card PIN. Vaultee saves changed certificate selections after successful unlock and warns about software-backed exportable keys.
-- If the signing card is lost or locally revoked, select an eligible replacement signing certificate and select an existing record's primary or recovery card under **Encryption**, or use the previously configured **Recovery** card. After that card proves it can decrypt a challenge, enter the current local vault's 12-word phrase. For an empty vault, use your selected encryption card and the original phrase. Canceling returns you to Login. To authorize future writes with the new signer, use **Enroll selected signing certificate…**.
+- For a **PKI card vault**, insert the enrolled card in its USB reader and choose **Unlock vault**. Vaultee reloads the enrolled certificates and challenges both keys. Windows may prompt for the card PIN.
+- For a **TPM vault**, choose **Unlock vault** and enter the six-digit TPM vault PIN. Vaultee checks the enrolled TPM key on every unlock.
+- If the enrolled key is lost, restore an encrypted export after enrolling new hardware. A recovery card can decrypt an export that was wrapped to it. You also need the recovery phrase and each record PIN.
 - **Footer**: Shows copyright (`Copyright (c) Marc Gauthier 2026`), GNU GPLv3 free-software notice, and a link to `github.com/marcgauthier/vaultee`.
 
 Closing (`X`) or minimizing the Login window hides it to the system tray without stopping Vaultee.
@@ -74,7 +76,7 @@ Vaultee automatically locks, cancels active secret operations, closes secret and
 - Windows reports that a present **smart card was removed** or that an occupied reader was unplugged. Loss of reader monitoring also locks a session using card-backed or unidentified keys.
 - Windows locks, disconnects, logs off, or suspends.
 
-To unlock a card-backed vault again, reconnect the reader, insert the card, and choose **Unlock vault**. If monitoring remains unavailable, confirm that the Windows Smart Card service is running. Vaultee retries monitoring in the background and requires an explicit unlock after monitoring recovers. Keys that Vaultee verifies as software or TPM keys can be used without a reader. If the vault locks during first-run setup, reopen Vaultee to continue.
+To unlock a card-backed vault again, reconnect the reader, insert the card, and choose **Unlock vault**. If monitoring remains unavailable, confirm that the Windows Smart Card service is running. Vaultee retries monitoring in the background and requires an explicit unlock after monitoring recovers. TPM-backed vaults can unlock without a reader. If the vault locks during first-run setup, reopen Vaultee to continue.
 
 ### Password Renewal Tray Alert
 When the vault unlocks (and periodically every 6 hours while running unlocked), Vaultee checks password ages from local metadata. If any passwords are past or approaching your configured change limit (default **30 days**):
@@ -102,9 +104,9 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
 - **Inputs**:
   1. Select the `.vaultee` file to import.
   2. Choose the independently trusted source signing certificate. Browse to a public `.cer` file or confirm the selected signing certificate. The public certificate can be expired. Confirm its fingerprint through a trusted source before importing.
-  3. Enter the **12-word recovery phrase** (BIP-39 words separated by spaces) of the exported vault.
+  3. If the enrolled destination key cannot open the archive, select its source or recovery card. Enter the exported vault's **12-word recovery phrase**.
   4. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
-  5. When replacing a different vault or changing the active signing key, keep the current local signing card available. If it cannot authorize replacement, Vaultee requests recovery authorization for the current local vault. This prompt takes the current vault's phrase and requires a usable local recipient as described under Login. The earlier archive prompt takes the source phrase.
+  5. Enter each restored record's PIN as requested. Vaultee reseals and signs the records for the enrolled destination hardware before replacing the vault.
 - **Safety & trust**: Vaultee verifies archive signatures with the source certificate you independently trust. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
 
 ### Recovery sheet…
@@ -125,13 +127,13 @@ Saves a JSON inventory and diagnostic report for deployment/IT review without op
 - **Privacy**: Excludes vault contents, account names, certificate subjects/thumbprints, vault paths, PINs, passwords, and private keys.
 
 ### Settings…
-Configures your certificates and application preferences (saved to `%LOCALAPPDATA%\Vaultee\local-settings.json`):
+Shows the enrolled certificates and configures application preferences saved to `%LOCALAPPDATA%\Vaultee\local-settings.json`.
 
 | Setting | Valid Input / Range | Default | Purpose |
 | --- | --- | --- | --- |
-| **Encryption** | Dropdown of eligible encryption certificates | *(Required)* | Primary certificate whose public key wraps new/renewed record keys and whose private key unwraps them. |
-| **Signing** | Dropdown of eligible signing certificates | None | Select a signing key for vault creation, normal unlock, record writes and exports. During import you can separately choose a trusted public certificate. |
-| **Recovery (optional)** | Eligible encryption certificate or `None` | `None` | Receives a second key wrap on new records, resealed records and exports. An unavailable selection stays visible in Settings. Vault creation, saves, exports, renewal and rotation stop until you restore the certificate, select a replacement, or explicitly select `None`. Renewal applies the choice to existing records. |
+| **Encryption** | Assigned at setup | Required | Wraps and unwraps record encryption keys. |
+| **Signing** | Assigned at setup | Required | Authorizes unlock and signs records and exports. |
+| **Recovery (optional)** | Assigned at setup | `None` | Receives a second key wrap on records and exports. If the configured public certificate is unavailable, restore it to the Windows Personal store before saving or exporting. |
 | **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay encrypted in locked memory during an unlocked session. Expiry erases entries in the background. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
 | **Lock after idle minutes** | Integer `1`–`120` | `5` | Minutes of inactivity inside Vaultee before automatically locking and hiding to the tray. Cannot be disabled. |
 | **Password change limit (days)** | Integer `1`–`3650` | `30` | Maximum recommended age for passwords before they appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. |
@@ -140,12 +142,8 @@ Configures your certificates and application preferences (saved to `%LOCALAPPDAT
 
 Click **Save** to apply and persist changes, or **Cancel** to discard.
 
-### Enroll selected signing certificate…
-Enrolls the signing certificate currently selected in **Settings** as the active signing authority for future saves and exports.
-- Vaultee verifies the replacement private key and asks the active signer to authorize the change. If the active signer is unavailable or locally revoked, use a vault encryption or recovery card and enter the current phrase again. A locally revoked key cannot be enrolled. The vault retains up to eight retired public keys for signature verification.
-
 ### Renew record encryption…
-Re-encrypts every record in the vault to the **Encryption** and optional **Recovery** certificates currently selected in **Settings**, keeping your existing recovery phrase, record IDs, versions, and timestamps intact.
+Re-encrypts every record in the vault to the enrolled **Encryption** and optional **Recovery** certificates, keeping your existing recovery phrase, record IDs, versions, and timestamps intact.
 - **Requirements**: Access to the old decryption/recovery key(s) and each record's 6-digit PIN. A cached PIN applies only to the original record and seal.
 - **Atomicity**: Runs as a single transaction; if cancelled or if any record fails, the existing vault remains completely unchanged.
 
@@ -224,7 +222,8 @@ Prompts for confirmation (`Yes` / `No`, defaulting to `No`), then removes the se
 Marks the signing key that signed the selected item as **locally revoked** after confirmation.
 - Blocks all future writes, exports, and re-enrollment using that compromised signing key.
 - Pins exact hashes of existing verified records signed by that key so they remain readable while rejecting any tampered or newly forged copies.
-- Clears cached PINs. To resume saving, select a new signing certificate in **Settings** and run **File → Enroll selected signing certificate…**.
+- Shows a warning icon beside each affected password and secure note. The details window shows a yellow warning. When a record is saved or re-encrypted under a replacement signer, its warning clears.
+- Clears cached PINs. Recovery from a lost enrolled key uses a previously created portable export and its independent recovery recipient.
 - Revocation state is stored in the protected vault snapshot and travels in encrypted `.vaultee` exports. Because Vaultee is fully offline, there is no online freshness check, revocation service, or automatic cross-device propagation—move updated exports manually to other computers. A new computer cannot know about revocations absent from its imported snapshot or independently supplied trust.
 
 ### Copy username
@@ -246,7 +245,7 @@ Vaultee persists failed user-entered PIN attempts per record in `%LOCALAPPDATA%\
 ### Issuing-CA Certificate Revocation Checks
 When you unlock the vault (or change certificate selections in **Settings**), Vaultee runs a background check against any embedded CA revocation URL (CRL Distribution Point or OCSP AIA) on your selected Encryption, Signing, and Recovery certificates via Windows `X509Chain` without blocking the UI:
 - If the issuing CA confirms a selected certificate is **revoked**, Vaultee warns you every time you try to add or edit an entry (or enroll/reseal onto that certificate) and blocks writing with it.
-- Reading, searching, viewing, copying existing passwords, and migrating to a non-revoked replacement certificate (**Settings** → **File → Renew record encryption…** / **Enroll selected signing certificate…**) remain available so you are never locked out of your existing vault.
+- Issuing-CA revocation checks gate certificate-dependent writes. Recovery after loss of enrolled hardware uses a portable export created with an independent recovery certificate.
 - Saves, renewals, rotation, signer enrollment and exports wait for their relevant revocation checks. Retry when the checks finish. A completed offline or unavailable check permits local work. Confirmed revocations remain enforced until Vaultee exits, including across a session lock or certificate refresh.
 
 ---
@@ -291,7 +290,7 @@ Remote account adoption, server sync, and legacy data migration are not part of 
 ## 9. Local Vault & Encrypted Transfer Formats (Technical Reference)
 
 ### Local Snapshot (`vault.vlt`)
-- The active vault file is a current-user Windows DPAPI blob containing a version-1 `LocalVaultSnapshot` JSON document with fields: `Version`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`.
+- The active vault file is a current-user Windows DPAPI blob containing a version-2 `LocalVaultSnapshot` JSON document with fields: `Version`, `Hardware`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`.
 - `DeviceMaster` is an independently DPAPI-protected 16-byte vault-master entropy value.
 - `MasterVerifier` is `HMAC-SHA256(master, UTF-8("VAULTEE/MASTER-CHECK/1/" + vaultId))`, allowing Vaultee to validate recovery-phrase entry without decrypting record passwords.
 - Records use version-3 signed per-record AES-256-GCM seals with RSA-OAEP-SHA256 key wraps, 12-byte nonces, and 16-byte authentication tags. New records require the `pbkdf2-vault-v1` PIN KDF, combining the unwrapped card key, 6-digit PIN, and vault master.

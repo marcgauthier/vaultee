@@ -8,6 +8,8 @@ namespace Vaultee.Core.Storage;
 public sealed class LocalVaultSnapshot
 {
     public int Version { get; set; } = 1;
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public VaultHardwareBinding? Hardware { get; set; }
     public CredentialIdentity Identity { get; set; } = new();
     public List<CredentialFile> Records { get; set; } = new();
     public Dictionary<string, string> RevokedCopies { get; set; } = new();
@@ -17,20 +19,28 @@ public sealed class LocalVaultSnapshot
     public DateTimeOffset Created { get; set; } = DateTimeOffset.UtcNow;
 }
 
+public sealed record VaultHardwareBinding(string Mode, string Encryption, string Signing, string? Recovery, string? TpmKeyName)
+{
+    public const string Card = "pki-card";
+    public const string Tpm = "tpm";
+}
+
 public sealed class LocalVaultStore
 {
     public const int MaxBytes = 256 * 1024 * 1024;
     private readonly IDataProtector protector;
+    private readonly bool requireHardware;
     private readonly object gate = new();
     public string FilePath
     {
         get;
     }
 
-    public LocalVaultStore(string path, IDataProtector protector)
+    public LocalVaultStore(string path, IDataProtector protector, bool requireHardware = false)
     {
         FilePath = path;
         this.protector = protector;
+        this.requireHardware = requireHardware;
     }
 
     public bool Exists => File.Exists(FilePath);
@@ -50,7 +60,10 @@ public sealed class LocalVaultStore
                 var plain = protector.Unprotect(blob);
                 try
                 {
-                    return Parse(plain);
+                    var snapshot = Parse(plain);
+                    if (requireHardware && snapshot.Hardware is null)
+                        throw new InvalidDataException("This local vault has no hardware enrollment.");
+                    return snapshot;
                 }
                 finally
                 {
@@ -119,7 +132,9 @@ public sealed class LocalVaultStore
 
     public static void Validate(LocalVaultSnapshot v)
     {
-        if (v.Version != 1 || v.Identity is null || !StrictJson.IsLowerHex(v.Identity.VaultId, 32) || string.IsNullOrWhiteSpace(v.Identity.UserId) || v.Identity.UserId.Length > 1024 || v.Records is null || v.Records.Count > 10000 || v.MasterVerifier.Length != 32 || v.Identity.RetiredSigningKeys.Count > 8 || v.RevokedKeys.Count > 9 || v.RevokedCopies.Count > 10000)
+        if ((v.Version != 1 || v.Hardware is not null) && (v.Version != 2 || !IsValidHardware(v.Hardware)))
+            throw new InvalidDataException("Invalid or unsupported hardware enrollment.");
+        if (v.Identity is null || !StrictJson.IsLowerHex(v.Identity.VaultId, 32) || string.IsNullOrWhiteSpace(v.Identity.UserId) || v.Identity.UserId.Length > 1024 || v.Records is null || v.Records.Count > 10000 || v.MasterVerifier.Length != 32 || v.Identity.RetiredSigningKeys.Count > 8 || v.RevokedKeys.Count > 9 || v.RevokedCopies.Count > 10000)
             throw new InvalidDataException("Unsupported or invalid vault.");
         var ids = new HashSet<string>();
         var keys = Keys(v);
@@ -150,6 +165,21 @@ public sealed class LocalVaultStore
             if (v.RevokedKeys.Contains(r.Signature!.KeyId) && (!v.RevokedCopies.TryGetValue(r.RecordId, out var hash) || hash != CopyHash(r)))
                 throw new InvalidDataException("Changed record from revoked signer.");
         }
+    }
+
+    private static bool IsValidHardware(VaultHardwareBinding? binding)
+    {
+        static bool Thumbprint(string? value) => value is { Length: 40 } && value.All(Uri.IsHexDigit);
+        return binding is not null && Thumbprint(binding.Encryption) && Thumbprint(binding.Signing) &&
+            (binding.Recovery is null || Thumbprint(binding.Recovery)) &&
+            (binding.Mode switch
+            {
+                VaultHardwareBinding.Card => binding.TpmKeyName is null,
+                VaultHardwareBinding.Tpm => binding.Encryption == binding.Signing &&
+                    binding.TpmKeyName is { } name && name.StartsWith("Vaultee-", StringComparison.Ordinal) &&
+                    Guid.TryParseExact(name[8..], "N", out _),
+                _ => false
+            });
     }
 
     public static byte[] Verifier(ReadOnlySpan<byte> master, string vaultId) => HMACSHA256.HashData(master, Encoding.UTF8.GetBytes("VAULTEE/MASTER-CHECK/1/" + vaultId));
@@ -188,6 +218,8 @@ public sealed class LocalVaultStore
         lock (gate)
         {
             Validate(value);
+            if (requireHardware && value.Hardware is null)
+                throw new InvalidDataException("The local vault must have a hardware enrollment.");
             using var verifiedMaster = Master(value);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(value, Options);
             try
@@ -299,7 +331,8 @@ public sealed class LocalVaultStore
         }
     }
 
-    public void Import(LocalVaultSnapshot candidate, ReadOnlySpan<byte> master, Action<LocalVaultSnapshot>? authorizeTrustChange = null)
+    public void Import(LocalVaultSnapshot candidate, ReadOnlySpan<byte> master, Action<LocalVaultSnapshot>? authorizeTrustChange = null,
+        Action<LocalVaultSnapshot>? prepareReplacement = null)
     {
         lock (gate)
         {
@@ -328,6 +361,7 @@ public sealed class LocalVaultStore
                     }
                 }
 
+                prepareReplacement?.Invoke(previous);
                 var backup = ReadBounded(FilePath);
                 try
                 {
@@ -339,6 +373,8 @@ public sealed class LocalVaultStore
                 }
             }
 
+            if (requireHardware && candidate.Hardware is null)
+                throw new InvalidDataException("Restore requires hardware enrollment.");
             SetMaster(candidate, master);
             Save(candidate);
         }

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Runtime.InteropServices;
+using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 
@@ -22,6 +23,8 @@ internal static class Program
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
             SessionSecurity.Initialize();
         }
+        // All suites use synthetic non-hardware certificates; hardware enforcement itself is unit-tested in Core.
+        CertificateSelector.AllowNonHardwareKeysForTests = true;
         WorkflowTests.Register();
         RecoveryTransferTests.Register();
         UiWorkflowTests.Register();

@@ -23,6 +23,7 @@ internal static class UiCoverageTests
         TestRunner.Add("ui/items-menu-delete-confirmed-removes-record", () => DeleteMenu(true));
         TestRunner.Add("ui/items-menu-delete-declined-keeps-record", () => DeleteMenu(false));
         TestRunner.Add("ui/items-menu-revoke-signer-blocks-writes-allows-read", RevokeMenu);
+        TestRunner.Add("ui/items-menu-compromised-signer-warnings", CompromisedSignerWarnings);
         TestRunner.Add("ui/items-menu-copy-password-places-secret", () => CopySecretMenu(false));
         TestRunner.Add("ui/items-menu-copy-note-places-content", () => CopySecretMenu(true));
         TestRunner.Add("ui/file-menu-enroll-signer-rotates-authority", EnrollMenu);
@@ -39,6 +40,7 @@ internal static class UiCoverageTests
         TestRunner.Add("ui/settings-requires-encryption-and-signing", SettingsRequiresCertificates);
         TestRunner.Add("ui/phrase-entry-invalid-stays-open", InvalidPhraseStaysOpen);
         TestRunner.Add("ui/first-run-create-without-certificates-shows-error", FirstRunCreateError);
+        TestRunner.Add("ui/first-run-hardware-choice-defaults-to-pki", FirstRunHardwareChoice);
         TestRunner.Add("ui/first-run-certificates-opens-settings", FirstRunCertificates);
         TestRunner.Add("import-dialog/select-signer-accepts-selected", SelectSignerAccept);
         TestRunner.Add("import-dialog/select-signer-cancel-aborts", SelectSignerCancel);
@@ -253,6 +255,90 @@ internal static class UiCoverageTests
         var blocked = Assert.Throws<InvalidOperationException>(() =>
             f.Controller.StageSave(WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "Blocked")));
         Assert.Contains(blocked.Message, "non-revoked");
+    }
+
+    private static void CompromisedSignerWarnings()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string passwordId = f.Add("Legacy password");
+        string noteId = f.Add("Legacy note", note: true);
+        using var replacement = f.Certificate("replacement signer");
+        f.Select(f.Enc, replacement);
+        f.Controller.EnrollSelectedSigner();
+        string currentId = f.Add("Current password");
+
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        main.ConfirmHandler = (_, _, _) => DialogResult.OK;
+        Show(main);
+        var list = Field<ListView>(main, "list");
+        ListViewItem Row(string id) => list.Items.Cast<ListViewItem>().Single(item => Equals(item.Tag, id));
+        void Select(string id) => Row(id).Selected = true;
+        Assert.True(list.Items.Cast<ListViewItem>().All(item => string.IsNullOrEmpty(item.ImageKey)),
+            "A compromise warning appeared before local revocation.");
+
+        Select(passwordId);
+        MainMenu(main, "Items", "Mark signing key compromised…").PerformClick();
+        Assert.Equal("CompromisedSigner", Row(passwordId).ImageKey);
+        Assert.Equal("CompromisedSigner", Row(noteId).ImageKey);
+        Assert.Contains(Row(noteId).ToolTipText, "Signing key marked compromised");
+        Assert.Equal("", Row(currentId).ImageKey);
+        Assert.True(Row(passwordId).Selected, "Refreshing warnings lost the selected record.");
+
+        if (!SystemInformation.HighContrast)
+        {
+            using var rendered = new Bitmap(list.Width, list.Height);
+            list.DrawToBitmap(rendered, list.ClientRectangle);
+            var bounds = Rectangle.Intersect(list.ClientRectangle, Row(noteId).GetBounds(ItemBoundsPortion.Icon));
+            bool yellowPixelFound = false;
+            for (int y = bounds.Top; y < bounds.Bottom && !yellowPixelFound; y++)
+            {
+                for (int x = bounds.Left; x < bounds.Right; x++)
+                {
+                    var color = rendered.GetPixel(x, y);
+                    if (color.R > 180 && color.G > 120 && color.B < 120)
+                    {
+                        yellowPixelFound = true;
+                        break;
+                    }
+                }
+            }
+            Assert.True(yellowPixelFound, "The secure note's warning icon did not render in the list.");
+        }
+
+        void CheckDetails(string id, bool expectWarning)
+        {
+            Select(id);
+            var failure = ClickDrivingModal<RecordDialog>(
+                () => MainMenu(main, "Items", "View").PerformClick(),
+                dialog =>
+                {
+                    var warning = Controls(dialog).OfType<Label>()
+                        .SingleOrDefault(label => label.Name == "CompromisedSignerWarning");
+                    if (!expectWarning)
+                    {
+                        Assert.True(warning is null, "An unaffected record displayed a compromise warning.");
+                        return;
+                    }
+
+                    Assert.True(warning?.Visible == true, "Compromise warning is missing from the details.");
+                    Assert.Contains(warning!.Text, "Signing key marked compromised");
+                    if (!SystemInformation.HighContrast)
+                        Assert.Equal(Color.FromArgb(255, 220, 120), warning.ForeColor);
+                });
+            if (failure is not null)
+                throw new TestFailureException(failure.ToString());
+        }
+
+        CheckDetails(passwordId, true);
+        CheckDetails(noteId, true);
+        CheckDetails(currentId, false);
+
+        MainMenu(main, "File", "Renew record encryption…").PerformClick();
+        Assert.Equal("", Row(passwordId).ImageKey);
+        Assert.Equal("", Row(noteId).ImageKey);
+        CheckDetails(passwordId, false);
     }
 
     private static void CopySecretMenu(bool note)
@@ -561,6 +647,24 @@ internal static class UiCoverageTests
         Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
     }
 
+    private static void FirstRunHardwareChoice()
+    {
+        Interactive();
+        using var fixture = new WorkflowTests.Fixture(create: false);
+        using var controller = new AppController(fixture.DirectoryPath, fixture.Protector,
+            () => new X509Certificate2Collection(), requireHardware: true);
+        using var setup = new FirstRunForm(controller);
+        var choices = Controls(setup).OfType<RadioButton>().ToArray();
+        Assert.Equal(2, choices.Length);
+        Assert.True(choices.Single(choice => choice.Text == "PKI card via USB reader").Checked,
+            "The hardware setup must default to PKI.");
+        Assert.True(choices.Any(choice => choice.Text == "TPM-backed private store"), "The TPM choice is missing.");
+        Assert.False(Controls(setup).OfType<ComboBox>().Any(), "Setup showed certificates before choosing hardware.");
+        Assert.Throws<InvalidOperationException>(() => controller.CreateVault());
+        Assert.Throws<InvalidOperationException>(() => controller.CreateCardVault());
+        Assert.False(controller.Store.Exists, "Setup without hardware wrote a vault.");
+    }
+
     private static void FirstRunCreateError()
     {
         Interactive();
@@ -573,7 +677,7 @@ internal static class UiCoverageTests
         Show(first);
         Controls(first).OfType<Button>().Single(b => b.Text == "Create vault").PerformClick();
         Assert.Equal(1, errors.Count);
-        Assert.Contains(errors[0], "existing data was retained");
+        Assert.Contains(errors[0], "smart-card or TPM");
         Assert.False(f.Controller.Store.Exists, "Failed enrollment created a vault file.");
         Assert.NotEqual(DialogResult.OK, first.DialogResult);
     }
@@ -590,6 +694,7 @@ internal static class UiCoverageTests
         if (failure is not null)
             throw new TestFailureException(failure.ToString());
     }
+
 
     private static void SelectSignerAccept()
     {

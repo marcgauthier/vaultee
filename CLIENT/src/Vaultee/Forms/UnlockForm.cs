@@ -16,9 +16,11 @@ public sealed class UnlockForm : Form
         "License, or (at your option) any later version. This program is distributed in the hope that it " +
         "will be useful, but WITHOUT ANY WARRANTY.";
 
+
     private readonly AppController controller;
     private readonly ComboBox encBox;
     private readonly ComboBox signBox;
+    private readonly Label prompt;
     private bool allowClose;
 
     public UnlockForm(AppController controller, Action<string?, string?> onUnlock)
@@ -51,7 +53,7 @@ public sealed class UnlockForm : Form
         logo.Margin = new Padding(0, 0, 0, 10);
         layout.Controls.Add(logo, 0, 0);
 
-        var prompt = new Label
+        prompt = new Label
         {
             Text = "Insert your card, confirm your certificates, and choose Unlock vault to continue.",
             AutoSize = true,
@@ -111,6 +113,11 @@ public sealed class UnlockForm : Form
         buttonRow.Controls.Add(refreshButton);
         buttonRow.Controls.Add(unlockButton);
         layout.Controls.Add(buttonRow, 0, 3);
+        if (controller.RequiresHardwareEnrollment)
+        {
+            certGrid.Visible = false;
+            refreshButton.Visible = false;
+        }
 
         var noticeFont = new Font(Font.FontFamily, 8.25f);
         Disposed += (_, _) => noticeFont.Dispose();
@@ -168,6 +175,24 @@ public sealed class UnlockForm : Form
 
     internal void RefreshCertificates()
     {
+        if (controller.RequiresHardwareEnrollment)
+        {
+            try
+            {
+                prompt.Text = controller.ReadHardwareBinding()?.Mode switch
+                {
+                    Vaultee.Core.Storage.VaultHardwareBinding.Tpm => "Choose Unlock vault to enter your six-digit TPM vault PIN.",
+                    Vaultee.Core.Storage.VaultHardwareBinding.Card => "Insert the enrolled PKI card in the USB reader, then choose Unlock vault.",
+                    _ => "A hardware enrollment is required."
+                };
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or
+                System.Security.Cryptography.CryptographicException or System.Text.Json.JsonException)
+            {
+                prompt.Text = "The local vault is unreadable or has no supported hardware enrollment.";
+            }
+            return;
+        }
         string? currentEnc = (encBox.SelectedItem as CertItem)?.Thumbprint ?? controller.Settings.EncThumbprint;
         string? currentSign = (signBox.SelectedItem as CertItem)?.Thumbprint ?? controller.Settings.SignThumbprint;
         var certificates = controller.AvailableCertificates();

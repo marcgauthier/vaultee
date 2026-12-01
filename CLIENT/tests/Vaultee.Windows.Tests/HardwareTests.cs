@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
@@ -9,9 +10,85 @@ internal static class HardwareTests
 {
     internal static void Register()
     {
+        TestRunner.Add("hardware/tpm-enrollment-and-restart", TpmEnrollmentAndRestart);
         TestRunner.Add("hardware/card-create-save-open-export-import", Lifecycle);
-        TestRunner.Add("hardware/renew-to-replacement-card", Renewal);
+        TestRunner.Add("hardware/reseal-preserves-enrolled-card", Renewal);
         TestRunner.Add("windows-login/run-key-roundtrip-and-restore", LoginStartup);
+    }
+
+    private static void TpmEnrollmentAndRestart()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
+            throw new TestSkippedException("Set VAULTEE_TEST_TPM=1 on a disposable Windows TPM test profile.");
+        UiWorkflowTests.Interactive();
+        string directory = Directory.CreateTempSubdirectory("vaultee-tpm-enrollment-").FullName;
+        VaultHardwareBinding? binding = null;
+        try
+        {
+            using var pin = SecretBuffer.FromText("517294");
+            string phrase;
+            using (var controller = new AppController(directory))
+            {
+                Assert.Throws<InvalidOperationException>(() => controller.CreateVault());
+                Assert.False(controller.Store.Exists, "Enrollment-free creation wrote a vault.");
+                phrase = controller.CreateTpmVault(pin);
+                binding = controller.ReadHardwareBinding();
+                Assert.Equal(VaultHardwareBinding.Tpm, binding!.Mode);
+                controller.StageSave(WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "TPM example"));
+                controller.Export(Path.Combine(directory, "test.vaultee"));
+            }
+
+            SessionSecurity.Lock();
+            using var restarted = new AppController(directory);
+            restarted.ReloadCertificates();
+            restarted.PinPrompt = _ => SecretBuffer.FromText("123456");
+            using (var unapprovedKey = CngKey.Open(binding!.TpmKeyName!,
+                new CngProvider("Microsoft Platform Crypto Provider"), CngKeyOpenOptions.Silent))
+            using (var unapprovedRsa = new RSACng(unapprovedKey))
+                Assert.Throws<CryptographicException>(() => unapprovedRsa.SignData([0], HashAlgorithmName.SHA256, RSASignaturePadding.Pss));
+            using var wrong = SecretBuffer.FromText("517295");
+            Assert.Throws<CryptographicException>(() => SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(wrong, attempt)));
+            Assert.True(SessionSecurity.IsLocked, "Wrong PIN unlocked the TPM vault.");
+            SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(pin, attempt));
+            string id = restarted.ListRecords().Single().RecordId;
+            Check(restarted, id);
+            SessionSecurity.Lock();
+            Assert.Throws<CryptographicException>(() => SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(wrong, attempt)));
+            SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(pin, attempt));
+            using var key = TpmVaultKey.Open(binding!.TpmKeyName!, pin);
+            using var rsa = new RSACng(key);
+            using var signer = restarted.SignCert!.GetRSAPublicKey()!;
+            var archive = VaultTransfer.Read(Path.Combine(directory, "test.vaultee"), rsa, signer);
+            Assert.Equal(1, archive.Version);
+            Assert.True(archive.Hardware is null, "A portable export contained the hardware binding.");
+            byte[] previous = File.ReadAllBytes(restarted.Store.FilePath);
+            using (var wrongMaster = new SecretBuffer(VaultMnemonic.EntropyBytes))
+                Assert.Throws<CryptographicException>(() => restarted.Import(archive, wrongMaster));
+            Assert.True(previous.SequenceEqual(File.ReadAllBytes(restarted.Store.FilePath)),
+                "Rejected restore modified the enrolled vault.");
+            using var master = VaultMnemonic.ToEntropy(phrase);
+            restarted.Import(archive, master);
+            Assert.Equal(binding, restarted.ReadHardwareBinding());
+            Check(restarted, id);
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+            if (binding is not null)
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var certificate in store.Certificates.Find(X509FindType.FindByThumbprint, binding.Signing, false))
+                {
+                    using (certificate)
+                        store.Remove(certificate);
+                }
+                TpmVaultKey.DeleteOwnedKey(binding.TpmKeyName!);
+            }
+            Directory.Delete(directory, recursive: true);
+        }
     }
 
     private static string Required(string key) => Environment.GetEnvironmentVariable(key) ?? throw new TestFailureException("Hardware test configuration missing: " + key);
@@ -32,7 +109,7 @@ internal static class HardwareTests
             if (!Controller.CertificatesReady)
                 throw new TestFailureException("Configured hardware certificates are unavailable.");
             Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
-            Phrase = Controller.CreateVault();
+            Phrase = Controller.CreateCardVault();
         }
 
         internal string Add()
@@ -100,15 +177,17 @@ internal static class HardwareTests
     {
         if (Environment.GetEnvironmentVariable("VAULTEE_TEST_HARDWARE") != "1")
             throw new TestSkippedException("Requires real-card test opt-in.");
-        var replacement = Required("VAULTEE_TEST_CARD_NEW_ENC_THUMBPRINT");
+        const string replacement = "0000000000000000000000000000000000000000";
         using var source = new Fixture();
         var id = source.Add();
         var before = source.Controller.Store.Load().Records.Single();
         source.Controller.Settings.EncThumbprint = replacement;
         source.Controller.ReloadCertificates();
+        Assert.NotEqual(replacement, source.Controller.Settings.EncThumbprint,
+            "Preferences must not override a hardware enrollment.");
         source.Controller.ResealAll(false);
         var after = source.Controller.Store.Load().Records.Single();
-        Assert.NotEqual(before.Sealed.KeyId, after.Sealed.KeyId, "Replacement card must have a different certificate.");
+        Assert.Equal(before.Sealed.KeyId, after.Sealed.KeyId);
         Check(source.Controller, id);
         Assert.Equal(before.RecordVersion, after.RecordVersion);
     }

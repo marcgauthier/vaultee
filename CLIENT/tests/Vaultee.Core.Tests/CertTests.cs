@@ -17,7 +17,7 @@ public static class CertTests
         TestRunner.Add("certs/thumbprint-lookup", ThumbprintLookup);
         TestRunner.Add("certs/oaep-test", OaepTest);
         TestRunner.Add("certs/revocation-classification-and-endpoint-detection", RevocationClassificationAndEndpoints);
-        TestRunner.Add("certs/private-key-protection-inspection", PrivateKeyProtectionInspection);
+        TestRunner.Add("certs/hardware-backing-required", HardwareBackingRequired);
     }
 
     private static X509Certificate2 MakeCert(
@@ -91,7 +91,16 @@ public static class CertTests
         using var cert = MakeCert(
             Array.Empty<string>(), clientEku: false,
             X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature);
-        Assert.True(CertificateSelector.IsEncryptionCandidate(cert), "Valid encryption cert rejected.");
+        Assert.False(CertificateSelector.IsEncryptionCandidate(cert), "Software cert accepted without hardware backing.");
+        CertificateSelector.AllowNonHardwareKeysForTests = true;
+        try
+        {
+            Assert.True(CertificateSelector.IsEncryptionCandidate(cert), "Valid encryption cert rejected with bypass.");
+        }
+        finally
+        {
+            CertificateSelector.AllowNonHardwareKeysForTests = false;
+        }
     }
 
     private static void EncryptionRejects()
@@ -152,21 +161,13 @@ public static class CertTests
             CertificateSelector.ClassifyChainStatuses(new[] { X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.Revoked }));
     }
 
-    private static void PrivateKeyProtectionInspection()
+    private static void HardwareBackingRequired()
     {
-        using var softwareCert = MakeCert(Array.Empty<string>(), clientEku: false);
-        var info = CertificateSelector.InspectPrivateKeyProtection(softwareCert);
-        Assert.False(info.IsHardwareBacked, "Ephemeral software cert must not be reported as hardware-backed.");
-        Assert.True(info.IsExportable, "Ephemeral software cert should be detected as exportable.");
-        Assert.True(info.IsSoftwareExportable, "Software exportable cert must flag IsSoftwareExportable.");
-
-        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: true, isExportable: false).IsSoftwareExportable,
-            "Hardware-backed non-exportable key must not warn.");
-        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: true, isExportable: true).IsSoftwareExportable,
-            "Hardware-backed key must not warn as software.");
-        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: false, isExportable: false).IsSoftwareExportable,
-            "Non-exportable key must not flag IsSoftwareExportable.");
-        Assert.True(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: false, isExportable: true).IsSoftwareExportable,
-            "Software exportable key must warn.");
+        using var software = MakeCert(
+            Array.Empty<string>(), clientEku: false,
+            X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature);
+        Assert.False(CertificateSelector.IsHardwareBackedKey(software), "Software cert reported as hardware-backed.");
+        Assert.False(CertificateSelector.IsEncryptionCandidate(software), "Software cert offered for encryption.");
+        Assert.False(CertificateSelector.IsSigningCandidate(software), "Software cert offered for signing.");
     }
 }

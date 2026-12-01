@@ -44,11 +44,18 @@ public sealed class RecordDialog : SecretForm
     }
 
     public RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote = false, int revealSeconds = 15)
-        : this(mode, record, clipboard, defaultLength, secureNote, TimeSpan.FromSeconds(Math.Clamp(revealSeconds, 1, 300)))
+        : this(mode, record, clipboard, defaultLength, secureNote, revealSeconds, false)
     {
     }
 
-    internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote, TimeSpan revealTimeout)
+    internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength,
+        bool secureNote, int revealSeconds, bool hasCompromisedSigner)
+        : this(mode, record, clipboard, defaultLength, secureNote, TimeSpan.FromSeconds(Math.Clamp(revealSeconds, 1, 300)), hasCompromisedSigner)
+    {
+    }
+
+    internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength,
+        bool secureNote, TimeSpan revealTimeout, bool hasCompromisedSigner = false)
     {
         FormAppearance.Initialize(this);
         _hideTimer.Interval = Math.Max(1, (int)Math.Min(int.MaxValue, Math.Ceiling(revealTimeout.TotalMilliseconds)));
@@ -75,7 +82,7 @@ public sealed class RecordDialog : SecretForm
         if (_note)
             Text = mode == RecordMode.Add ? "Add secure note" : mode == RecordMode.Edit ? "Edit secure note" : "View secure note";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(576, _note ? 480 : 560);
+        ClientSize = new Size(576, (_note ? 480 : 560) + (hasCompromisedSigner ? 52 : 0));
         MinimizeBox = false;
         MaximizeBox = false;
 
@@ -87,6 +94,26 @@ public sealed class RecordDialog : SecretForm
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 110));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        if (hasCompromisedSigner)
+        {
+            bool highContrast = SystemInformation.HighContrast;
+            var warning = new Label
+            {
+                Name = "CompromisedSignerWarning",
+                Text = "Signing key marked compromised. This saved copy matches the one retained when the key was revoked.",
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                MaximumSize = new Size(512, 0),
+                Padding = new Padding(8),
+                Margin = new Padding(0, 0, 0, 8),
+                ForeColor = highContrast ? SystemColors.InfoText : Color.FromArgb(255, 220, 120),
+                BackColor = highContrast ? SystemColors.Info : Color.FromArgb(65, 48, 12)
+            };
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            grid.Controls.Add(warning, 0, grid.RowCount++);
+            grid.SetColumnSpan(warning, 2);
+        }
+
         var btnCopy = new Button { Text = "Copy", Name = _note ? "" : "InlineAction", Width = 62 };
         btnCopy.Click += (sender, args) => _clipboard.Copy(_note ? _txtNotes.Text : _txtPass.Text);
         var btnGenerate = new Button { Text = "Generate…", Name = "InlineAction", Width = 84 };

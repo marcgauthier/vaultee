@@ -24,17 +24,16 @@ public static class VaultTransfer
         if (signerId != vault.Identity.SigningKeyId || vault.RevokedKeys.Contains(signerId))
             throw new CryptographicException("An active enrolled signing key is required.");
         vault.Created = DateTimeOffset.UtcNow;
-        var master = vault.DeviceMaster;
-        vault.DeviceMaster = Array.Empty<byte>();
-        byte[] payload;
-        try
+        var portable = new LocalVaultSnapshot
         {
-            payload = JsonSerializer.SerializeToUtf8Bytes(vault, LocalVaultStore.Options);
-        }
-        finally
-        {
-            vault.DeviceMaster = master;
-        }
+            Identity = vault.Identity,
+            Records = vault.Records,
+            RevokedKeys = vault.RevokedKeys,
+            RevokedCopies = vault.RevokedCopies,
+            MasterVerifier = vault.MasterVerifier,
+            Created = vault.Created
+        };
+        byte[] payload = JsonSerializer.SerializeToUtf8Bytes(portable, LocalVaultStore.Options);
 
         try
         {
@@ -165,7 +164,7 @@ public static class VaultTransfer
                 if (written != total || stream.Position != stream.Length)
                     throw new InvalidDataException("Incomplete or trailing archive data.");
                 var vault = LocalVaultStore.Parse(payload);
-                if (vault.DeviceMaster.Length != 0)
+                if (vault.DeviceMaster.Length != 0 || vault.Version != 1 || vault.Hardware is not null)
                     throw new InvalidDataException("Archive contains device secrets.");
                 var signerId = Convert.ToHexString(SHA256.HashData(trustedSigner.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
                 if (vault.Identity.SigningKeyId != signerId || vault.RevokedKeys.Contains(signerId))
