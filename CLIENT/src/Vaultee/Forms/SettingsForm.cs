@@ -5,6 +5,9 @@ using Vaultee.Services;
 namespace Vaultee.Forms;
 public sealed class SettingsForm : Form
 {
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<string>? ErrorHandler { get; set; }
+
     public SettingsForm(AppController controller) : this(controller, LoginHelper.SetLaunchAtLogin)
     {
     }
@@ -56,9 +59,18 @@ public sealed class SettingsForm : Form
             return box;
         }
 
-        var enc = Pick("Encryption", controller.Settings.EncThumbprint, CertificateSelector.IsEncryptionCandidate);
-        var sign = Pick("Signing", controller.Settings.SignThumbprint, CertificateSelector.IsSigningCandidate);
-        var recovery = Pick("Recovery (optional)", controller.Settings.RecoveryThumbprint, CertificateSelector.IsEncryptionCandidate, retainMissing: true);
+        ComboBox enc = null!, sign = null!, recovery = null!;
+        try
+        {
+            enc = Pick("Encryption", controller.Settings.EncThumbprint, CertificateSelector.IsEncryptionCandidate);
+            sign = Pick("Signing", controller.Settings.SignThumbprint, CertificateSelector.IsSigningCandidate);
+            recovery = Pick("Recovery (optional)", controller.Settings.RecoveryThumbprint, CertificateSelector.IsEncryptionCandidate, retainMissing: true);
+        }
+        finally
+        {
+            foreach (var cert in certificates)
+                cert.Dispose();
+        }
         var ttl = new NumericUpDown
         {
             Name = "PinCacheMinutes",
@@ -109,11 +121,23 @@ public sealed class SettingsForm : Form
         actions.Controls.Add(save);
         grid.Controls.Add(actions, 0, 8);
         grid.SetColumnSpan(actions, 2);
+        void NotifyError(string message)
+        {
+            if (ErrorHandler is null)
+                MessageBox.Show(this, message);
+            else
+                ErrorHandler(message);
+        }
         save.Click += (_, _) =>
         {
             if (((Item)enc.SelectedItem!).Id is null)
             {
-                MessageBox.Show(this, "Select an encryption certificate.");
+                NotifyError("Select an encryption certificate.");
+                return;
+            }
+            if (((Item)sign.SelectedItem!).Id is null)
+            {
+                NotifyError("Select a signing certificate.");
                 return;
             }
 

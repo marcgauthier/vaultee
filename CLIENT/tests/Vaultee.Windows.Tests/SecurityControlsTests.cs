@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Drawing.Printing;
 using System.Security.Cryptography.X509Certificates;
 using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
@@ -16,7 +17,10 @@ internal static class SecurityControlsTests
     {
         TestRunner.Add("security/smartcard-presence-tracker-transitions", PresenceTrackerTransitions);
         TestRunner.Add("security/smartcard-monitor-locks-on-removal-and-unplug", MonitorLocksOnRemovalAndUnplug);
+        TestRunner.Add("security/smartcard-monitor-failure-requires-explicit-unlock", MonitorFailureRequiresUnlock);
         TestRunner.Add("security/smartcard-monitor-real-winscard-dispose", RealWinSCardDispose);
+        TestRunner.Add("security/recovery-sheet-lock-during-print-confirmation", RecoverySheetPrintConfirmation);
+        TestRunner.Add("security/recovery-sheet-lock-before-print-start", RecoverySheetPrintStart);
         TestRunner.Add("security/controller-persistent-pin-lockout-and-cache-safety", ControllerPersistentPinLockout);
         TestRunner.Add("security/revoked-cert-blocks-write-allows-read", RevokedCertBlocksWriteAllowsRead);
         TestRunner.Add("security/production-bootstrap-enforces-diagnostics-off", ProductionBootstrapEnforcesDiagnosticsOff);
@@ -62,6 +66,7 @@ internal static class SecurityControlsTests
         private readonly ManualResetEventSlim wake = new(false);
         private string[] readers = Array.Empty<string>();
         private bool cancelled;
+        internal volatile bool ServiceUnavailable;
 
         internal void SetReaders(params string[] list)
         {
@@ -100,6 +105,11 @@ internal static class SecurityControlsTests
         {
             lock (gate)
             {
+                if (ServiceUnavailable)
+                {
+                    list = [];
+                    return SmartCardMonitor.SCardENoService;
+                }
                 if (readers.Length == 0)
                 {
                     list = Array.Empty<string>();
@@ -210,6 +220,199 @@ internal static class SecurityControlsTests
     {
         using var monitor = new SmartCardMonitor(() => { });
         Thread.Sleep(50);
+    }
+
+    private static void RecoverySheetPrintConfirmation()
+    {
+        UiWorkflowTests.Interactive();
+        Application.DoEvents();
+        try
+        {
+            foreach (bool unlockBeforeConfirming in new[] { false, true })
+            {
+                using var sheet = new RecoverySheetForm(VaultMnemonic.ToPhrase(new byte[VaultMnemonic.EntropyBytes]));
+                int submissions = 0;
+                sheet.PrintWithConfirmation(_ =>
+                {
+                    SessionSecurity.Lock();
+                    if (unlockBeforeConfirming)
+                        SessionSecurity.Unlock(() => { });
+                    return DialogResult.OK;
+                }, _ => submissions++);
+                Assert.Equal(0, submissions, "The former session submitted a print job.");
+                if (SessionSecurity.IsLocked)
+                    SessionSecurity.Unlock(() => { });
+            }
+
+            using var current = new RecoverySheetForm(VaultMnemonic.ToPhrase(new byte[VaultMnemonic.EntropyBytes]));
+            int currentSubmissions = 0;
+            current.PrintWithConfirmation(_ => DialogResult.Cancel, _ => currentSubmissions++);
+            Assert.Equal(0, currentSubmissions);
+            current.PrintWithConfirmation(_ => DialogResult.OK, _ => currentSubmissions++);
+            Assert.Equal(1, currentSubmissions);
+        }
+        finally
+        {
+            if (SessionSecurity.IsLocked)
+                SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private sealed class PrintStartProbe : PrintController
+    {
+        internal bool Started { get; private set; }
+
+        public override void OnStartPrint(PrintDocument document, PrintEventArgs e)
+        {
+            Started = true;
+            e.Cancel = true;
+        }
+    }
+
+    private static void RecoverySheetPrintStart()
+    {
+        UiWorkflowTests.Interactive();
+        Application.DoEvents();
+        using var sheet = new RecoverySheetForm(VaultMnemonic.ToPhrase(new byte[VaultMnemonic.EntropyBytes]));
+        var probe = new PrintStartProbe();
+        bool reachedSubmission = false;
+        try
+        {
+            sheet.PrintWithConfirmation(_ => DialogResult.OK, doc =>
+            {
+                reachedSubmission = true;
+                SessionSecurity.Lock();
+                SessionSecurity.Unlock(() => { });
+                doc.PrintController = probe;
+                doc.Print();
+                var page = new PrintPageEventArgs(null, Rectangle.Empty, Rectangle.Empty, new PageSettings());
+                sheet.PrintRecoveryPage(doc, page);
+                Assert.True(page.Cancel, "A stale page callback accepted the recovery phrase.");
+            });
+            Assert.True(reachedSubmission, "The simulated print attempt never reached the start boundary.");
+            Assert.False(probe.Started, "The former session reached the print controller.");
+        }
+        finally
+        {
+            if (SessionSecurity.IsLocked)
+                SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private static void MonitorFailureRequiresUnlock()
+    {
+        UiWorkflowTests.Interactive();
+        Application.DoEvents();
+        using var fixture = new WorkflowTests.Fixture();
+        var backend = new FakeSmartCardBackend { ServiceUnavailable = true };
+        backend.SetReaders("Test reader");
+        using var interrupted = new AutoResetEvent(false);
+        using var monitor = new SmartCardMonitor(hadCard =>
+        {
+            SessionSecurity.SmartCardMonitoringInterrupted(hadCard);
+            interrupted.Set();
+        }, backend, pollTimeoutMs: 100, retryDelayMs: 50);
+        fixture.Controller.Dispose();
+        fixture.Controller = new AppController(fixture.DirectoryPath, fixture.Protector,
+            () => new X509Certificate2Collection(fixture.Certificates.Select(c => new X509Certificate2(c)).ToArray()),
+            cardMonitor: monitor);
+        fixture.Select(fixture.Enc, fixture.Sign);
+        int prompts = 0;
+        fixture.Controller.Settings.PinCacheMinutes = 10;
+        fixture.Controller.PinPrompt = _ =>
+        {
+            prompts++;
+            return SecretBuffer.FromText("123456");
+        };
+
+        void Unlock() => SessionSecurity.Unlock(attempt => fixture.Controller.VerifyUnlock(unlockAttempt: attempt));
+        void Present(SmartCardReaderState[] states) => states[0].EventState = SmartCardMonitor.SCardStatePresent;
+        void WaitForCard() => Assert.True(SpinWait.SpinUntil(() => monitor.Status is { Healthy: true, CardPresent: true }, 3000),
+            "A fresh card snapshot did not become available.");
+
+        try
+        {
+            Assert.True(interrupted.WaitOne(3000), "Initial service outage was not reported.");
+            SessionSecurity.Lock();
+            fixture.Controller.IsVerifiedNonCardKey = _ => false;
+            Assert.Throws<SmartCardMonitoringException>(Unlock);
+            Assert.True(SessionSecurity.IsLocked, "Unknown keys must remain locked while monitoring is unavailable.");
+
+            fixture.Controller.IsVerifiedNonCardKey = CertificateSelector.IsVerifiedNonCardKey;
+            Unlock(); // The fixture uses verified Microsoft software provider keys.
+            SessionSecurity.Lock();
+            fixture.Controller.IsVerifiedNonCardKey = _ => false;
+
+            backend.EnqueueEvent(Present);
+            backend.ServiceUnavailable = false;
+            WaitForCard();
+            Unlock();
+            Application.DoEvents();
+            string id = fixture.Add();
+            Assert.Equal("synthetic-password", fixture.Password(id));
+            Assert.Equal(0, prompts);
+            using var clipboard = new ClipboardService();
+            using var dialog = new SecretForm();
+            dialog.Show();
+            clipboard.Copy("synthetic card-removal clipboard marker");
+            var session = SessionSecurity.OperationToken;
+
+            backend.ServiceUnavailable = true;
+            backend.EnqueueEvent(_ => throw new IOException("Synthetic PC/SC backend failure."));
+            Assert.True(SpinWait.SpinUntil(() => SessionSecurity.IsLocked && session.IsCancellationRequested, 3000),
+                "Monitor failure did not invalidate the session without a UI message pump.");
+            using (var lease = fixture.Controller.Lease.Acquire())
+                Assert.Throws<InvalidOperationException>(() => fixture.Controller.OpenRecord(id, lease));
+            Assert.Throws<SmartCardMonitoringException>(Unlock);
+            Application.DoEvents();
+            Assert.False(dialog.Visible, "Secret dialog remained visible after lock cleanup.");
+            Assert.False(Clipboard.ContainsText(), "Vaultee clipboard contents survived the lock.");
+
+            backend.EnqueueEvent(Present);
+            backend.ServiceUnavailable = false;
+            WaitForCard();
+            Assert.True(SessionSecurity.IsLocked, "Monitor recovery reopened the vault automatically.");
+            Assert.Throws<InvalidOperationException>(() => SessionSecurity.Unlock(attempt =>
+            {
+                fixture.Controller.VerifyUnlock(unlockAttempt: attempt);
+                backend.EnqueueEvent(states => states[0].EventState = SmartCardMonitor.SCardStateEmpty);
+                backend.EnqueueEvent(Present);
+                Assert.True(attempt.WaitHandle.WaitOne(3000), "Card removal did not cancel in-progress verification.");
+                WaitForCard();
+            }));
+            Assert.True(SessionSecurity.IsLocked, "Reinsertion revived the interrupted unlock.");
+
+            Unlock();
+            Assert.Equal("synthetic-password", fixture.Password(id));
+            Assert.Equal(1, prompts);
+
+            // Only the historical record recipient requires a reader now.
+            SessionSecurity.Lock();
+            var replacement = fixture.Certificate("replacement");
+            fixture.Select(replacement, fixture.Sign);
+            fixture.Controller.IsVerifiedNonCardKey = cert => cert.Thumbprint != fixture.Enc.Thumbprint;
+            backend.EnqueueEvent(states => states[0].EventState = SmartCardMonitor.SCardStateEmpty);
+            Assert.True(SpinWait.SpinUntil(() => !monitor.Status.CardPresent, 3000), "The card stayed present in the snapshot.");
+            Assert.True(SpinWait.SpinUntil(() => monitor.Status.Healthy, 3000), "The reader snapshot did not recover.");
+            Unlock();
+            Assert.Throws<SmartCardMonitoringException>(() => fixture.Password(id));
+            Assert.False(SessionSecurity.IsLocked, "A blocked historical key operation should leave the software session usable.");
+            backend.EnqueueEvent(Present);
+            WaitForCard();
+            Assert.Equal("synthetic-password", fixture.Password(id));
+            var promotedSession = SessionSecurity.OperationToken;
+            backend.EnqueueEvent(states => states[0].EventState = SmartCardMonitor.SCardStateEmpty);
+            Assert.True(SpinWait.SpinUntil(() => promotedSession.IsCancellationRequested, 3000),
+                "Removing the historical key's card did not cancel the session.");
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
     }
 
     private static void ControllerPersistentPinLockout()

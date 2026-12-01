@@ -107,7 +107,7 @@ public sealed class MainForm : Form
             {
                 Filter = "Encrypted vault|*.vaultee",
                 DefaultExt = "vaultee",
-                FileName = "Vaultee-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".vaultee"
+                FileName = BuildExportFileName(DateTime.Now)
             };
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
@@ -133,11 +133,7 @@ public sealed class MainForm : Form
         {
             using var dialog = new SaveFileDialog { Filter = "Security report|*.json", DefaultExt = "json", FileName = "Vaultee-security-report.json" };
             if (dialog.ShowDialog(this) != DialogResult.OK) return;
-            var full = Path.GetFullPath(dialog.FileName);
-            var app = Path.GetFullPath(controller.AppDirectory) + Path.DirectorySeparatorChar;
-            if (full.StartsWith(app, StringComparison.OrdinalIgnoreCase) ||
-                !Path.GetExtension(full).Equals(".json", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Choose a report destination outside the vault directory.");
+            var full = ResolveDeploymentReportPath(dialog.FileName, controller.AppDirectory);
             DeploymentReport.Save(full, DeploymentReport.Collect(new[]
             {
                 ("Encryption", controller.EncCert), ("Signing", controller.SignCert), ("Recovery", controller.RecoveryCert)
@@ -151,22 +147,22 @@ public sealed class MainForm : Form
         });
         Action(file.DropDownItems, "Enroll selected signing certificate…", () =>
         {
-            if (MessageBox.Show(this, "Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+            if (Confirm("Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel) == DialogResult.OK)
                 controller.EnrollSelectedSigner(() => VaultImportDialogs.ReadPhrase(this, null, true));
         });
         Action(file.DropDownItems, "Renew record encryption…", () =>
         {
-            if (MessageBox.Show(this, "Re-encrypt every record to the certificates selected in Settings? All old keys and record PINs are required.", "Renew encryption", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+            if (Confirm("Re-encrypt every record to the certificates selected in Settings? All old keys and record PINs are required.", "Renew encryption", MessageBoxButtons.OKCancel) == DialogResult.OK)
                 controller.ResealAll(false);
         });
         Action(file.DropDownItems, "Rotate recovery phrase…", () =>
         {
-            if (MessageBox.Show(this,
+            if (Confirm(
                 "Create a new recovery phrase and re-encrypt every record?\n\n" +
                 "Every password and secure note must be unlocked with its record PIN so it can be re-encrypted under the new recovery phrase using its own PIN. " +
                 "Vaultee uses each record's cached PIN when available and prompts separately for each remaining record.\n\n" +
                 "Keep the new recovery phrase safely. Older exports still need the old phrase.",
-                "Rotate recovery", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
+                "Rotate recovery", MessageBoxButtons.OKCancel) != DialogResult.OK)
                 return;
             var phrase = controller.ResealAll(true);
             status.Text = $"Recovery phrase rotated · {controller.ListRecords().Count} record(s) re-encrypted.";
@@ -210,7 +206,7 @@ public sealed class MainForm : Form
         void DeleteAction()
         {
             var id = Selected();
-            if (MessageBox.Show(this, "Delete the selected item?", "Delete", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+            if (Confirm("Delete the selected item?", "Delete", MessageBoxButtons.YesNo) == DialogResult.Yes)
             {
                 controller.Delete(id);
                 clipboard.ClearOwned();
@@ -220,7 +216,7 @@ public sealed class MainForm : Form
         void RevokeSignerAction()
         {
             var id = Selected();
-            if (MessageBox.Show(this, "Block this signing key for all future writes? Existing exact verified copies remain readable. Transfer updated revocations to other computers manually.", "Revoke signer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
+            if (Confirm("Block this signing key for all future writes? Existing exact verified copies remain readable. Transfer updated revocations to other computers manually.", "Revoke signer", MessageBoxButtons.OKCancel) == DialogResult.OK)
                 controller.RevokeSigner(id);
         }
         void CopyUsernameAction()
@@ -533,7 +529,7 @@ public sealed class MainForm : Form
         SessionSecurity.Unlock(attempt =>
         {
             controller.ReloadCertificates();
-            controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(unlockForm, attempt, true));
+            controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(unlockForm, attempt, true), attempt);
         });
         unlockForm.HideToTray();
         ApplyUnlockedPresentation();
@@ -572,6 +568,26 @@ public sealed class MainForm : Form
     internal Action<IWin32Window, string, string>? SoftwareCertificateWarningHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<IWin32Window, string, string>? PinLockoutWarningHandler { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Func<string, string, MessageBoxButtons, DialogResult>? ConfirmHandler { get; set; }
+
+    private DialogResult Confirm(string text, string caption, MessageBoxButtons buttons) =>
+        ConfirmHandler is null
+            ? MessageBox.Show(this, text, caption, buttons, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2)
+            : ConfirmHandler(text, caption, buttons);
+
+    internal static string BuildExportFileName(DateTime timestamp) =>
+        "Vaultee-" + timestamp.ToString("yyyyMMdd-HHmmss") + ".vaultee";
+
+    internal static string ResolveDeploymentReportPath(string fileName, string appDirectory)
+    {
+        var full = Path.GetFullPath(fileName);
+        var app = Path.GetFullPath(appDirectory) + Path.DirectorySeparatorChar;
+        if (full.StartsWith(app, StringComparison.OrdinalIgnoreCase) ||
+            !Path.GetExtension(full).Equals(".json", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Choose a report destination outside the vault directory.");
+        return full;
+    }
 
     private string Selected() => list.SelectedItems.Count == 1 ? (string)list.SelectedItems[0].Tag! : throw new InvalidOperationException("Select an item.");
     private void Run(Action action, IWin32Window? owner = null)
@@ -591,6 +607,10 @@ public sealed class MainForm : Form
                 MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (RecoveryCertificateUnavailableException ex)
+        {
+            MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (SmartCardMonitoringException ex)
         {
             MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }

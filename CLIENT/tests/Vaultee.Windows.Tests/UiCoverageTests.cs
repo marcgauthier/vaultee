@@ -1,0 +1,669 @@
+using System.Drawing.Printing;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Vaultee.Core.Crypto;
+using Vaultee.Core.Tests;
+using Vaultee.Forms;
+using Vaultee.Services;
+
+namespace Vaultee.Windows.Tests;
+
+// Covers MainForm menu wiring, confirmation dialogs, first-run failures,
+// print rendering, URL launching, import-dialog choices, and entry-point
+// argument parsing that the workflow and UI suites do not exercise.
+internal static class UiCoverageTests
+{
+    internal static void Register()
+    {
+        TestRunner.Add("ui/file-menu-recovery-sheet-shows-words", RecoverySheetMenu);
+        TestRunner.Add("ui/file-menu-license-shows-about", LicenseMenu);
+        TestRunner.Add("ui/file-menu-generate-password-completes", GenerateMenu);
+        TestRunner.Add("ui/file-menu-settings-opens-dialog", SettingsMenu);
+        TestRunner.Add("ui/items-menu-delete-confirmed-removes-record", () => DeleteMenu(true));
+        TestRunner.Add("ui/items-menu-delete-declined-keeps-record", () => DeleteMenu(false));
+        TestRunner.Add("ui/items-menu-revoke-signer-blocks-writes-allows-read", RevokeMenu);
+        TestRunner.Add("ui/items-menu-copy-password-places-secret", () => CopySecretMenu(false));
+        TestRunner.Add("ui/items-menu-copy-note-places-content", () => CopySecretMenu(true));
+        TestRunner.Add("ui/file-menu-enroll-signer-rotates-authority", EnrollMenu);
+        TestRunner.Add("ui/file-menu-renew-encryption-reseals-records", RenewMenu);
+        TestRunner.Add("ui/file-menu-rotate-phrase-shows-new-sheet", RotateMenu);
+        TestRunner.Add("ui/recovery-sheet-print-renders-content", PrintContent);
+        TestRunner.Add("ui/recovery-sheet-print-blocked-while-locked", PrintLocked);
+        TestRunner.Add("ui/recovery-sheet-print-degenerate-margins-do-not-throw", PrintDegenerate);
+        TestRunner.Add("ui/about-url-launch-failure-handled", OpenUrlFailure);
+        TestRunner.Add("ui/unlock-form-disposes-certificates", UnlockDisposesCertificates);
+        TestRunner.Add("ui/settings-form-disposes-certificates", SettingsDisposesCertificates);
+        TestRunner.Add("ui/reload-disposes-unselected-certificates", ReloadDisposesUnselected);
+        TestRunner.Add("ui/open-disposes-unmatched-certificates", OpenDisposesUnmatched);
+        TestRunner.Add("ui/settings-requires-encryption-and-signing", SettingsRequiresCertificates);
+        TestRunner.Add("ui/phrase-entry-invalid-stays-open", InvalidPhraseStaysOpen);
+        TestRunner.Add("ui/first-run-create-without-certificates-shows-error", FirstRunCreateError);
+        TestRunner.Add("ui/first-run-certificates-opens-settings", FirstRunCertificates);
+        TestRunner.Add("import-dialog/select-signer-accepts-selected", SelectSignerAccept);
+        TestRunner.Add("import-dialog/select-signer-cancel-aborts", SelectSignerCancel);
+        TestRunner.Add("import-dialog/confirm-replacement-choice-honored", ConfirmReplacementChoice);
+        TestRunner.Add("deployment/report-path-validation", ReportPathValidation);
+        TestRunner.Add("deployment/export-filename-shape", ExportFileName);
+        TestRunner.Add("deployment/self-removal-command-escapes-percent", SelfRemovalCommandEscapes);
+        TestRunner.Add("program/argument-parsing", ArgumentParsing);
+    }
+
+    private static void Interactive()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_WINDOWS_INTERACTIVE") != "1")
+            throw new TestSkippedException("Requires VAULTEE_TEST_WINDOWS_INTERACTIVE=1 on a dedicated Windows desktop.");
+        SessionSecurity.Unlock(() => { });
+    }
+
+    private static IEnumerable<Control> Controls(Control parent) => parent.Controls.Cast<Control>().SelectMany(c => new[] { c }.Concat(Controls(c)));
+
+    private static T Field<T>(object owner, string name) => (T)(owner.GetType().GetField(name, BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(owner) ?? throw new TestFailureException("Missing test target: " + name));
+
+    private static void Show(Form form)
+    {
+        form.Show();
+        Application.DoEvents();
+    }
+
+    private static ToolStripMenuItem MainMenu(MainForm main, string top, string item) =>
+        main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == top).DropDownItems
+            .OfType<ToolStripMenuItem>().Single(i => i.Text == item);
+
+    private static void SelectFirstRecord(MainForm main)
+    {
+        var list = Field<ListView>(main, "list");
+        Assert.True(list.Items.Count == 1, "Expected exactly one vault row.");
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+    }
+
+    private static void SettleRevocation(WorkflowTests.Fixture f)
+    {
+        f.Controller.ReloadCertificates();
+        Assert.True(f.Controller.ActiveRevocationCheckTask.Wait(5000), "Background revocation check timed out.");
+    }
+
+    // Runs a blocking menu click while a UI-thread timer drives the expected
+    // modal dialog. The modal is always closed so a driver failure surfaces
+    // as a test failure instead of hanging the runner.
+    private static Exception? ClickDrivingModal<T>(Action click, Action<T> drive) where T : Form
+    {
+        Exception? failure = null;
+        bool driven = false;
+        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.OfType<T>().FirstOrDefault();
+            if (dialog is null)
+                return;
+            timer.Stop();
+            try
+            {
+                drive(dialog);
+                driven = true;
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+            finally
+            {
+                if (dialog.Visible)
+                    dialog.Close();
+            }
+        };
+        timer.Start();
+        click();
+        timer.Stop();
+        if (failure is not null)
+            return failure;
+        if (!driven)
+            return new TestFailureException("Expected modal " + typeof(T).Name + " never appeared.");
+        return null;
+    }
+
+    private static void RecoverySheetMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        string words = "";
+        Exception? failure = ClickDrivingModal<RecoverySheetForm>(
+            () => MainMenu(main, "File", "Recovery sheet…").PerformClick(),
+            sheet =>
+            {
+                words = Field<Label>(sheet, "_lblWords").Text;
+                Controls(sheet).OfType<Button>().Single(b => b.Text == "Close").PerformClick();
+            });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        var lines = words.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(12, lines.Length);
+        Assert.True(lines[0].StartsWith("1. ", StringComparison.Ordinal), "Recovery sheet omitted numbered words.");
+    }
+
+    private static void LicenseMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        string notice = "";
+        Exception? failure = ClickDrivingModal<AboutForm>(
+            () => MainMenu(main, "About", "License…").PerformClick(),
+            about =>
+            {
+                notice = Controls(about).OfType<Label>().Single(l => l.Name == "LicenseNotice").Text;
+                Controls(about).OfType<Button>().Single(b => b.Text == "Close").PerformClick();
+            });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        Assert.Contains(notice, "GNU General Public License");
+    }
+
+    private static void GenerateMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        string? generated = null;
+        Exception? failure = ClickDrivingModal<GenerateDialog>(
+            () => MainMenu(main, "File", "Generate password…").PerformClick(),
+            dialog =>
+            {
+                Controls(dialog).OfType<Button>().Single(b => b.Text == "Generate").PerformClick();
+                Controls(dialog).OfType<Button>().Single(b => b.Text == "Use").PerformClick();
+                generated = dialog.GeneratedPassword;
+            });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        Assert.NotNull(generated);
+        Assert.Equal(f.Controller.Settings.DefaultPasswordLength, generated!.Length);
+    }
+
+    private static void SettingsMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        Exception? failure = ClickDrivingModal<SettingsForm>(
+            () => MainMenu(main, "File", "Settings…").PerformClick(),
+            _ => { });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+    }
+
+    private static void DeleteMenu(bool confirm)
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        bool asked = false;
+        main.ConfirmHandler = (_, caption, buttons) =>
+        {
+            asked = true;
+            Assert.Equal("Delete", caption);
+            Assert.Equal(MessageBoxButtons.YesNo, buttons);
+            return confirm ? DialogResult.Yes : DialogResult.No;
+        };
+        var before = f.Disk();
+        SelectFirstRecord(main);
+        MainMenu(main, "Items", "Delete").PerformClick();
+        Assert.True(asked, "Delete skipped its confirmation.");
+        if (confirm)
+        {
+            Assert.Equal(0, f.Controller.ListRecords().Count);
+            Assert.False(before.SequenceEqual(f.Disk()), "Confirmed delete left vault bytes unchanged.");
+        }
+        else
+        {
+            Assert.Equal(1, f.Controller.ListRecords().Count);
+            f.Unchanged(before);
+        }
+    }
+
+    private static void RevokeMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add();
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        bool asked = false;
+        main.ConfirmHandler = (_, caption, buttons) =>
+        {
+            asked = true;
+            Assert.Equal("Revoke signer", caption);
+            Assert.Equal(MessageBoxButtons.OKCancel, buttons);
+            return DialogResult.OK;
+        };
+        var before = f.Disk();
+        SelectFirstRecord(main);
+        MainMenu(main, "Items", "Mark signing key compromised…").PerformClick();
+        Assert.True(asked, "Revoke skipped its confirmation.");
+        Assert.False(before.SequenceEqual(f.Disk()), "Revocation was not persisted.");
+        Assert.Equal("synthetic-password", f.Password(id));
+        var blocked = Assert.Throws<InvalidOperationException>(() =>
+            f.Controller.StageSave(WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "Blocked")));
+        Assert.Contains(blocked.Message, "non-revoked");
+    }
+
+    private static void CopySecretMenu(bool note)
+    {
+        Interactive();
+        try
+        {
+            using var f = new WorkflowTests.Fixture();
+            f.Add(note ? "note-entry" : "entry", note);
+            using var main = new MainForm(f.Controller);
+            f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+            Show(main);
+            SelectFirstRecord(main);
+            MainMenu(main, "Items", "Copy password / note").PerformClick();
+            Assert.True(Clipboard.ContainsText(), "Copy menu left no clipboard text.");
+            Assert.Equal(note ? "synthetic note content" : "synthetic-password", Clipboard.GetText());
+        }
+        finally
+        {
+            Clipboard.Clear();
+        }
+    }
+
+    private static void EnrollMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add();
+        string before = f.Controller.Store.Load().Identity.SigningKeyId;
+        var replacement = f.Certificate("replacement-sign");
+        f.Select(f.Enc, replacement);
+        SettleRevocation(f);
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        bool asked = false;
+        main.ConfirmHandler = (_, caption, buttons) =>
+        {
+            asked = true;
+            Assert.Equal("Rotate signer", caption);
+            Assert.Equal(MessageBoxButtons.OKCancel, buttons);
+            return DialogResult.OK;
+        };
+        MainMenu(main, "File", "Enroll selected signing certificate…").PerformClick();
+        Assert.True(asked, "Enroll skipped its confirmation.");
+        var identity = f.Controller.Store.Load().Identity;
+        Assert.NotEqual(before, identity.SigningKeyId);
+        Assert.Equal(1, identity.RetiredSigningKeys.Count);
+        Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void RenewMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add();
+        var renewal = f.Certificate("renewal-enc");
+        f.Select(renewal, f.Sign);
+        SettleRevocation(f);
+        var before = f.Disk();
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        bool asked = false;
+        main.ConfirmHandler = (_, caption, buttons) =>
+        {
+            asked = true;
+            Assert.Equal("Renew encryption", caption);
+            Assert.Equal(MessageBoxButtons.OKCancel, buttons);
+            return DialogResult.OK;
+        };
+        MainMenu(main, "File", "Renew record encryption…").PerformClick();
+        Assert.True(asked, "Renew skipped its confirmation.");
+        Assert.False(before.SequenceEqual(f.Disk()), "Renew left vault bytes unchanged.");
+        Assert.Equal("synthetic-password", f.Password(id));
+        f.Certificates.Remove(f.Enc);
+        f.Controller.ReloadCertificates();
+        Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void RotateMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add();
+        string oldPhrase = f.Controller.RecoveryPhrase();
+        SettleRevocation(f);
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        bool asked = false;
+        main.ConfirmHandler = (_, caption, buttons) =>
+        {
+            asked = true;
+            Assert.Equal("Rotate recovery", caption);
+            Assert.Equal(MessageBoxButtons.OKCancel, buttons);
+            return DialogResult.OK;
+        };
+        Exception? failure = ClickDrivingModal<RecoverySheetForm>(
+            () => MainMenu(main, "File", "Rotate recovery phrase…").PerformClick(),
+            sheet => Controls(sheet).OfType<Button>().Single(b => b.Text == "Close").PerformClick());
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        Assert.True(asked, "Rotate skipped its confirmation.");
+        Assert.Contains(Field<Label>(main, "status").Text, "Recovery phrase rotated");
+        Assert.NotEqual(oldPhrase, f.Controller.RecoveryPhrase());
+        Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void PrintContent()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var sheet = new RecoverySheetForm(f.Phrase);
+        using var bitmap = new Bitmap(800, 1000);
+        using var graphics = Graphics.FromImage(bitmap);
+        var args = new PrintPageEventArgs(graphics, new Rectangle(50, 50, 700, 900), new Rectangle(0, 0, 800, 1000), new PageSettings());
+        sheet.PrintRecoveryPage(sheet, args);
+        Assert.False(args.HasMorePages, "Recovery sheet must fit on one page.");
+        int dark = 0;
+        for (int y = 0; y < bitmap.Height; y += 7)
+        {
+            for (int x = 0; x < bitmap.Width; x += 7)
+            {
+                if (bitmap.GetPixel(x, y).GetBrightness() < 0.5f)
+                    dark++;
+            }
+        }
+        Assert.True(dark > 100, "Printed recovery sheet rendered no content.");
+    }
+
+    private static void PrintLocked()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var sheet = new RecoverySheetForm(f.Phrase);
+        var print = Controls(sheet).OfType<Button>().Single(b => b.Text == "Print…");
+        // The sheet stays unshown: locking would close a visible secret form
+        // before its Print handler could run, so invoke the handler directly.
+        var onPrint = typeof(RecoverySheetForm).GetMethod("OnPrint", BindingFlags.NonPublic | BindingFlags.Instance, null, new[] { typeof(object), typeof(EventArgs) }, null)
+            ?? throw new TestFailureException("Missing test target: OnPrint");
+        SessionSecurity.Lock();
+        try
+        {
+            try
+            {
+                onPrint.Invoke(sheet, new object?[] { print, EventArgs.Empty });
+                throw new TestFailureException("Print was allowed while locked.");
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException)
+            {
+            }
+        }
+        finally
+        {
+            SessionSecurity.Unlock(() => { });
+        }
+    }
+
+    private static void PrintDegenerate()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var sheet = new RecoverySheetForm(f.Phrase);
+        using var bitmap = new Bitmap(200, 100);
+        using var graphics = Graphics.FromImage(bitmap);
+        var args = new PrintPageEventArgs(graphics, new Rectangle(190, 190, -180, -280), new Rectangle(0, 0, 200, 100), new PageSettings());
+        sheet.PrintRecoveryPage(sheet, args);
+        Assert.False(args.HasMorePages, "Recovery sheet must fit on one page.");
+    }
+
+    private static void OpenUrlFailure()
+    {
+        Assert.False(AboutForm.TryStartProcess(""), "Empty launch target unexpectedly started.");
+        string bogus = Path.Combine(Path.GetTempPath(), "vaultee-<>:\"|?*-" + Guid.NewGuid().ToString("N") + ".xyz");
+        Assert.False(AboutForm.TryStartProcess(bogus), "Bogus launch target unexpectedly started.");
+    }
+
+    private static void UnlockDisposesCertificates()
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=unlock-disposal-probe", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature, true));
+        using var probe = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        using var f = new WorkflowTests.Fixture();
+        using var controller = new AppController(f.DirectoryPath, f.Protector, () => new X509Certificate2Collection(new[] { probe }));
+        using var form = new UnlockForm(controller, (_, _) => { });
+        bool thrown = false;
+        try
+        {
+            _ = probe.Thumbprint;
+        }
+        catch
+        {
+            thrown = true;
+        }
+        Assert.True(thrown, "UnlockForm must dispose certificates returned by the source.");
+    }
+
+    private static void SettingsDisposesCertificates()
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=settings-disposal-probe", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature, true));
+        using var probe = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        using var f = new WorkflowTests.Fixture();
+        using var controller = new AppController(f.DirectoryPath, f.Protector, () => new X509Certificate2Collection(new[] { probe }));
+        using var form = new SettingsForm(controller);
+        bool thrown = false;
+        try
+        {
+            _ = probe.Thumbprint;
+        }
+        catch
+        {
+            thrown = true;
+        }
+        Assert.True(thrown, "SettingsForm must dispose certificates returned by the source.");
+    }
+
+    private static X509Certificate2 DisposalProbe(string label)
+    {
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=" + label, rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyEncipherment | X509KeyUsageFlags.DigitalSignature, true));
+        return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+    }
+
+    private static void ReloadDisposesUnselected()
+    {
+        using var probe = DisposalProbe("reload-disposal-probe");
+        using var f = new WorkflowTests.Fixture();
+        using var controller = new AppController(f.DirectoryPath, f.Protector, () => new X509Certificate2Collection(new[] { probe }));
+        controller.ReloadCertificates();
+        bool thrown = false;
+        try
+        {
+            _ = probe.Thumbprint;
+        }
+        catch
+        {
+            thrown = true;
+        }
+        Assert.True(thrown, "ReloadCertificates must dispose unselected certificates.");
+    }
+
+    private static void OpenDisposesUnmatched()
+    {
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add();
+        using var probe = DisposalProbe("open-disposal-probe");
+        using var controller = new AppController(f.DirectoryPath, f.Protector,
+            () => new X509Certificate2Collection(new[] { new X509Certificate2(f.Enc), probe }));
+        controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        using var lease = controller.Lease.Acquire();
+        using var record = controller.OpenRecord(id, lease);
+        Assert.Equal("synthetic-password", record.PasswordString());
+        bool thrown = false;
+        try
+        {
+            _ = probe.Thumbprint;
+        }
+        catch
+        {
+            thrown = true;
+        }
+        Assert.True(thrown, "Record open must dispose unmatched certificates.");
+    }
+
+    private static void SettingsRequiresCertificates()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var settings = new SettingsForm(f.Controller);
+        var errors = new List<string>();
+        settings.ErrorHandler = errors.Add;
+        Show(settings);
+        var enc = Controls(settings).OfType<ComboBox>().Single(b => b.AccessibleName == "Encryption");
+        var sign = Controls(settings).OfType<ComboBox>().Single(b => b.AccessibleName == "Signing");
+        int encIndex = enc.SelectedIndex;
+        var save = Controls(settings).OfType<Button>().Single(b => b.Text == "Save");
+        enc.SelectedIndex = 0;
+        sign.SelectedIndex = 0;
+        save.PerformClick();
+        Assert.Equal(1, errors.Count);
+        Assert.Contains(errors[0], "encryption");
+        enc.SelectedIndex = encIndex;
+        save.PerformClick();
+        Assert.Equal(2, errors.Count);
+        Assert.Contains(errors[1], "signing");
+        Assert.NotEqual(DialogResult.OK, settings.DialogResult);
+        Assert.Equal(f.Sign.Thumbprint, f.Controller.Settings.SignThumbprint);
+    }
+
+    private static void InvalidPhraseStaysOpen()
+    {
+        Interactive();
+        using var dialog = new VaultMasterEntryForm();
+        var errors = new List<string>();
+        dialog.ErrorHandler = errors.Add;
+        Show(dialog);
+        Controls(dialog).OfType<TextBox>().Single().Text = "not a valid recovery phrase";
+        Controls(dialog).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        Assert.Equal(1, errors.Count);
+        Assert.Null(dialog.Result);
+        Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
+    }
+
+    private static void FirstRunCreateError()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture(false);
+        f.Certificates.Clear();
+        f.Controller.ReloadCertificates();
+        using var first = new FirstRunForm(f.Controller);
+        var errors = new List<string>();
+        first.ErrorHandler = errors.Add;
+        Show(first);
+        Controls(first).OfType<Button>().Single(b => b.Text == "Create vault").PerformClick();
+        Assert.Equal(1, errors.Count);
+        Assert.Contains(errors[0], "existing data was retained");
+        Assert.False(f.Controller.Store.Exists, "Failed enrollment created a vault file.");
+        Assert.NotEqual(DialogResult.OK, first.DialogResult);
+    }
+
+    private static void FirstRunCertificates()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var first = new FirstRunForm(f.Controller);
+        Show(first);
+        Exception? failure = ClickDrivingModal<SettingsForm>(
+            () => Controls(first).OfType<Button>().Single(b => b.Text == "Certificates…").PerformClick(),
+            _ => { });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+    }
+
+    private static void SelectSignerAccept()
+    {
+        using var f = new WorkflowTests.Fixture();
+        using var owner = new Form();
+        var dialogs = new VaultImportDialogs { ConfirmMessage = (_, _, _, _, _, _) => DialogResult.Yes };
+        using var chosen = dialogs.SelectSigner(owner, f.Sign);
+        Assert.NotNull(chosen);
+        Assert.Equal(f.Sign.Thumbprint, chosen!.Thumbprint);
+        Assert.False(ReferenceEquals(f.Sign, chosen), "SelectSigner returned the shared instance instead of a copy.");
+    }
+
+    private static void SelectSignerCancel()
+    {
+        using var f = new WorkflowTests.Fixture();
+        using var owner = new Form();
+        var dialogs = new VaultImportDialogs { ConfirmMessage = (_, _, _, _, _, _) => DialogResult.Cancel };
+        Assert.Null(dialogs.SelectSigner(owner, f.Sign));
+    }
+
+    private static void ConfirmReplacementChoice()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        using var owner = new Form();
+        var candidate = f.Controller.Store.Load();
+        var accept = new VaultImportDialogs { ConfirmMessage = (_, _, _, _, _, _) => DialogResult.OK };
+        Assert.True(accept.ConfirmReplacement(owner, candidate), "Confirmed replacement reported cancellation.");
+        var decline = new VaultImportDialogs { ConfirmMessage = (_, _, _, _, _, _) => DialogResult.Cancel };
+        Assert.False(decline.ConfirmReplacement(owner, candidate), "Declined replacement reported confirmation.");
+    }
+
+    private static void ReportPathValidation()
+    {
+        string appDir = Path.Combine(Path.GetTempPath(), "vaultee-report-app-" + Guid.NewGuid().ToString("N"));
+        string outside = Path.Combine(Path.GetTempPath(), "vaultee-report-out-" + Guid.NewGuid().ToString("N") + ".json");
+        Assert.Equal(Path.GetFullPath(outside), MainForm.ResolveDeploymentReportPath(outside, appDir));
+        string upper = Path.ChangeExtension(outside, ".JSON");
+        Assert.Equal(Path.GetFullPath(upper), MainForm.ResolveDeploymentReportPath(upper, appDir));
+        Assert.Throws<InvalidOperationException>(() => MainForm.ResolveDeploymentReportPath(Path.Combine(appDir, "report.json"), appDir));
+        Assert.Throws<InvalidOperationException>(() => MainForm.ResolveDeploymentReportPath(Path.Combine(appDir, "sub", "..", "report.json"), appDir));
+        Assert.Throws<InvalidOperationException>(() => MainForm.ResolveDeploymentReportPath(Path.ChangeExtension(outside, ".txt"), appDir));
+    }
+
+    private static void ExportFileName()
+    {
+        Assert.Equal("Vaultee-20261201-130509.vaultee", MainForm.BuildExportFileName(new DateTime(2026, 12, 1, 13, 5, 9)));
+    }
+
+    private static void SelfRemovalCommandEscapes()
+    {
+        Assert.Equal(
+            "timeout /t 2 /nobreak >nul & del /f /q \"C:\\Users\\alice\\App\\Vaultee.exe\" & rmdir \"C:\\Users\\alice\\App\" 2>nul",
+            UserInstaller.SelfRemovalCommand("C:\\Users\\alice\\App\\Vaultee.exe", "C:\\Users\\alice\\App"));
+        Assert.Equal(
+            "timeout /t 2 /nobreak >nul & del /f /q \"C:\\Users\\%%PATH%%\\App\\Vaultee.exe\" & rmdir \"C:\\Users\\%%PATH%%\\App\" 2>nul",
+            UserInstaller.SelfRemovalCommand("C:\\Users\\%PATH%\\App\\Vaultee.exe", "C:\\Users\\%PATH%\\App"));
+    }
+
+    private static void ArgumentParsing()
+    {
+        var none = Vaultee.Program.ParseArgs(Array.Empty<string>());
+        Assert.False(none.Install, "Empty arguments wrongly detected install.");
+        Assert.False(none.Uninstall, "Empty arguments wrongly detected uninstall.");
+        Assert.False(none.StartHidden, "Empty arguments wrongly detected tray start.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "/install" }).Install, "/install not detected.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "--install" }).Install, "--install not detected.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "/INSTALL" }).Install, "Install flag must be case-insensitive.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "/uninstall" }).Uninstall, "/uninstall not detected.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "--uninstall" }).Uninstall, "--uninstall not detected.");
+        Assert.True(Vaultee.Program.ParseArgs(new[] { "--tray" }).StartHidden, "--tray not detected.");
+        var combined = Vaultee.Program.ParseArgs(new[] { "--tray", "/install" });
+        Assert.True(combined.Install, "Combined flags missed install.");
+        Assert.True(combined.StartHidden, "Combined flags missed tray start.");
+        Assert.False(combined.Uninstall, "Combined flags wrongly detected uninstall.");
+    }
+}

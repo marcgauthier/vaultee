@@ -28,8 +28,9 @@ Saves flush a unique temporary file on the same volume before atomic replacement
 
 ## Start and transfer
 
-1. Run `Vaultee.exe /install` to install Vaultee for the current Windows user into `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe` (with a Start Menu shortcut, Installed Apps entry, and optional launch-at-Windows-login prompt; vault data remains in `%LOCALAPPDATA%\Vaultee`). Run `Vaultee.exe /uninstall` to remove the per-user installation while preserving vault data.
-2. Run the application on Windows with the Desktop Runtime that matches the build and a supported smart-card provider installed.
+Run Vaultee from your normal Windows account. Both portable use and `/install` work with standard-user privileges. Install the matching .NET Desktop Runtime and any required smart-card middleware or drivers separately.
+
+1. Open the downloaded executable directly, or run `Vaultee.exe /install` from a regular terminal to install it for your Windows account. The installer places the app in `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers to start Vaultee at sign-in. Vault data lives in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
 2. Select encryption and signing certificates, then choose **Create vault** or **Import vault**. New-vault setup tests card decryption and signing. Store the displayed recovery phrase safely.
 3. On later launches, unlock with the vault's enrolled signing key. If it is lost, the local recovery procedure uses your current phrase and an encryption or recovery card. Add passwords or secure notes from **Items**. All saves and deletes work locally.
 4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup.
@@ -43,7 +44,7 @@ This release supports fresh vaults and its new export format only. Old credentia
 
 ## Build and validation
 
-Run `build.bat` on Windows for the .NET 8 build (`build\Vaultee.exe`), `build.bat --net10` for the .NET 10 build, `build.bat --all` to publish all four binaries (`.NET 8` and `.NET 10` for both `win-x64` and `win-arm64`) into `build\`, or `build.bat --all --sign` to build and sign all four binaries with Microsoft Azure Artifact Signing via [Publish-Signed.ps1](CLIENT/deployment/Publish-Signed.ps1). Use `--no-restore` once the chosen target has been restored. Close a running copy before rebuilding. For signed distribution, follow the [deployment guide](CLIENT/deployment/README.md).
+Run `build.bat` on Windows for the .NET 8 build (`build\Vaultee.exe`), `build.bat --net10` for the .NET 10 build, `build.bat --all` to publish all four binaries (`.NET 8` and `.NET 10` for both `win-x64` and `win-arm64`) into `build\`, or `build.bat --all --sign` to build and sign all four binaries with Microsoft Azure Artifact Signing via [Publish-Signed.ps1](CLIENT/deployment/Publish-Signed.ps1). Publish restore files are stored under `obj\vaultee-publish` by framework and architecture. Run a normal build for the desired target before using `--no-restore` with that target. Close a running copy before rebuilding. For signed distribution, follow the [deployment guide](CLIENT/deployment/README.md).
 
 From the repository root:
 

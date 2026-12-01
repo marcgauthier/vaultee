@@ -91,15 +91,22 @@ public sealed class AboutForm : Form
         CancelButton = closeButton;
     }
 
-    internal static void OpenUrl(IWin32Window owner, string url)
+    internal static bool TryStartProcess(string url)
     {
         try
         {
             using var _ = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return true;
         }
         catch
         {
-            MessageBox.Show(owner, "Unable to open the browser for " + url, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return false;
         }
+    }
+
+    internal static void OpenUrl(IWin32Window owner, string url)
+    {
+        if (!TryStartProcess(url))
+            MessageBox.Show(owner, "Unable to open the browser for " + url, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 }

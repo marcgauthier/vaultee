@@ -2,6 +2,9 @@ using System.Runtime.InteropServices;
 
 namespace Vaultee.Services;
 
+internal sealed class SmartCardMonitoringException() : InvalidOperationException(
+    "Smart-card monitoring is unavailable or no card is present. Reconnect the reader, confirm the Windows Smart Card service is running, and try again.");
+
 internal sealed class SmartCardReaderState
 {
     public string ReaderName { get; set; } = "";
@@ -75,7 +78,9 @@ internal sealed class SmartCardMonitor : IDisposable
 
     internal const string PnPNotificationReader = @"\\?PnP?\Notification";
 
-    private readonly Action onCardRemoved;
+    internal sealed record Snapshot(bool Healthy, bool CardPresent, long Generation);
+
+    private readonly Action<bool> onMonitoringInterrupted;
     private readonly ISmartCardBackend backend;
     private readonly int pollTimeoutMs;
     private readonly int retryDelayMs;
@@ -86,15 +91,24 @@ internal sealed class SmartCardMonitor : IDisposable
 
     private IntPtr activeContext = IntPtr.Zero;
     private volatile bool disposed;
+    private volatile Snapshot status = new(false, false, 0);
+    internal Snapshot Status => disposed ? new(false, false, status.Generation) : status;
 
-    public SmartCardMonitor(Action onCardRemoved)
-        : this(onCardRemoved, new WinSCardBackend(), pollTimeoutMs: 5000, retryDelayMs: 2000)
+    public SmartCardMonitor(Action<bool> onMonitoringInterrupted)
+        : this(onMonitoringInterrupted, new WinSCardBackend())
     {
     }
 
+    internal SmartCardMonitor(Action onCardRemoved) : this(onCardRemoved, new WinSCardBackend()) { }
+
     internal SmartCardMonitor(Action onCardRemoved, ISmartCardBackend backend, int pollTimeoutMs = 5000, int retryDelayMs = 2000)
+        : this(hadCard => { if (hadCard) onCardRemoved(); }, backend, pollTimeoutMs, retryDelayMs)
     {
-        this.onCardRemoved = onCardRemoved ?? throw new ArgumentNullException(nameof(onCardRemoved));
+    }
+
+    internal SmartCardMonitor(Action<bool> onMonitoringInterrupted, ISmartCardBackend backend, int pollTimeoutMs = 5000, int retryDelayMs = 2000)
+    {
+        this.onMonitoringInterrupted = onMonitoringInterrupted ?? throw new ArgumentNullException(nameof(onMonitoringInterrupted));
         this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
         this.pollTimeoutMs = Math.Max(50, pollTimeoutMs);
         this.retryDelayMs = Math.Max(20, retryDelayMs);
@@ -112,44 +126,41 @@ internal sealed class SmartCardMonitor : IDisposable
         {
             while (!disposed)
             {
-                IntPtr ctx = EnsureContext();
-                if (ctx == IntPtr.Zero)
+                try
                 {
-                    if (tracker.HandleServiceUnavailable())
-                        SafeNotifyRemoved();
-                    stopEvent.Wait(retryDelayMs);
-                    continue;
+                    IntPtr ctx = EnsureContext();
+                    if (ctx == IntPtr.Zero)
+                        throw new InvalidOperationException();
+
+                    uint rc = backend.ListReaders(ctx, out string[] readers);
+                    if (disposed)
+                        break;
+                    if (rc == SCardENoReadersAvailable)
+                    {
+                        PublishPresence(new Dictionary<string, bool>());
+                        stopEvent.Wait(Math.Min(pollTimeoutMs, retryDelayMs));
+                    }
+                    else if (rc == SCardSuccess)
+                    {
+                        WatchReaders(ctx, readers);
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException();
+                    }
                 }
-
-                uint listRc = backend.ListReaders(ctx, out string[] readers);
-                if (disposed)
-                    break;
-
-                if (listRc == SCardENoReadersAvailable)
+                catch when (!disposed)
                 {
-                    if (tracker.Update(new Dictionary<string, bool>()))
-                        SafeNotifyRemoved();
-                    WaitForReaderArrival(ctx);
-                    continue;
-                }
-
-                if (listRc != SCardSuccess)
-                {
+                    bool hadCard = tracker.HandleServiceUnavailable();
+                    status = new(false, false, status.Generation + 1);
+                    NotifyInterrupted(hadCard);
                     ReleaseActiveContext();
-                    if (tracker.HandleServiceUnavailable())
-                        SafeNotifyRemoved();
                     stopEvent.Wait(retryDelayMs);
-                    continue;
                 }
-
-                WatchReaders(ctx, readers);
             }
         }
-        catch
+        catch when (disposed)
         {
-            // Fail closed if the monitor dies unexpectedly while a card was present.
-            if (!disposed && tracker.HandleServiceUnavailable())
-                SafeNotifyRemoved();
         }
         finally
         {
@@ -198,23 +209,21 @@ internal sealed class SmartCardMonitor : IDisposable
         }
     }
 
-    private void WaitForReaderArrival(IntPtr ctx)
+    private void PublishPresence(IReadOnlyDictionary<string, bool> presence, bool observedReplacement = false)
     {
-        var pnp = new[]
+        bool removed = tracker.Update(presence) || observedReplacement;
+        if (removed)
         {
-            new SmartCardReaderState { ReaderName = PnPNotificationReader, CurrentState = SCardStateUnaware }
-        };
-        uint rc = backend.GetStatusChange(ctx, (uint)pollTimeoutMs, pnp);
-        if (disposed || rc == SCardECancelled)
-            return;
-        if (rc == SCardEServiceStopped || rc == SCardENoService)
-        {
-            ReleaseActiveContext();
-            stopEvent.Wait(retryDelayMs);
-            return;
+            status = new(false, false, status.Generation + 1);
+            NotifyInterrupted(true);
         }
-        if (rc != SCardSuccess && rc != SCardETimeout)
-            stopEvent.Wait(retryDelayMs);
+        status = new(true, tracker.HasAnyPresentCard, status.Generation);
+    }
+
+    private void NotifyInterrupted(bool hadCard)
+    {
+        try { onMonitoringInterrupted(hadCard); }
+        catch { } // Session invalidation precedes UI notification. Keep the watcher alive if UI cleanup fails.
     }
 
     private void WatchReaders(IntPtr ctx, string[] readers)
@@ -236,69 +245,45 @@ internal sealed class SmartCardMonitor : IDisposable
 
         // Capture initial presence state immediately without blocking.
         uint initRc = backend.GetStatusChange(ctx, 0, states);
-        if (disposed || initRc == SCardECancelled)
+        if (disposed)
             return;
         if (initRc != SCardSuccess)
-        {
-            if (initRc == SCardEServiceStopped || initRc == SCardENoService)
-            {
-                ReleaseActiveContext();
-                if (tracker.HandleServiceUnavailable())
-                    SafeNotifyRemoved();
-            }
-            stopEvent.Wait(retryDelayMs);
-            return;
-        }
+            throw new InvalidOperationException();
 
-        if (ProcessStates(states, readers.Length, isInitial: true, out bool needReenumerate))
-            SafeNotifyRemoved();
-        if (needReenumerate)
-            return;
+        ProcessStates(states, readers.Length, isInitial: true);
 
         while (!disposed)
         {
             uint rc = backend.GetStatusChange(ctx, (uint)pollTimeoutMs, states);
-            if (disposed || rc == SCardECancelled)
+            if (disposed)
                 return;
             if (rc == SCardETimeout)
                 continue;
             if (rc != SCardSuccess)
-            {
-                if (rc == SCardEServiceStopped || rc == SCardENoService)
-                {
-                    ReleaseActiveContext();
-                    if (tracker.HandleServiceUnavailable())
-                        SafeNotifyRemoved();
-                }
-                return;
-            }
+                throw new InvalidOperationException();
 
-            if (ProcessStates(states, readers.Length, isInitial: false, out needReenumerate))
-                SafeNotifyRemoved();
-            if (needReenumerate)
+            if (ProcessStates(states, readers.Length, isInitial: false))
                 return;
         }
     }
 
-    private bool ProcessStates(SmartCardReaderState[] states, int readerCount, bool isInitial, out bool needReenumerate)
+    private bool ProcessStates(SmartCardReaderState[] states, int readerCount, bool isInitial)
     {
-        needReenumerate = false;
+        bool needReenumerate = false;
+        bool observedReplacement = false;
         var presence = new Dictionary<string, bool>(readerCount, StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < readerCount; i++)
         {
             uint ev = states[i].EventState;
+            uint previous = states[i].CurrentState;
             states[i].CurrentState = ev & ~SCardStateChanged;
             if ((ev & (SCardStateUnknown | SCardStateUnavailable)) != 0)
-            {
-                presence[states[i].ReaderName] = false;
-                if (!isInitial)
-                    needReenumerate = true;
-            }
-            else
-            {
-                bool present = (ev & SCardStatePresent) != 0 && (ev & SCardStateEmpty) == 0;
-                presence[states[i].ReaderName] = present;
-            }
+                throw new InvalidOperationException("A smart-card reader could not be monitored.");
+            bool present = (ev & SCardStatePresent) != 0 && (ev & SCardStateEmpty) == 0;
+            presence[states[i].ReaderName] = present;
+            // PC/SC includes an insertion/removal counter in the high word.
+            if (present && (previous & SCardStatePresent) != 0 && (ev >> 16) != (previous >> 16))
+                observedReplacement = true;
         }
 
         uint pnpEv = states[readerCount].EventState;
@@ -306,13 +291,8 @@ internal sealed class SmartCardMonitor : IDisposable
         if (!isInitial && (pnpEv & SCardStateChanged) != 0)
             needReenumerate = true;
 
-        return tracker.Update(presence);
-    }
-
-    private void SafeNotifyRemoved()
-    {
-        try { onCardRemoved(); }
-        catch { }
+        PublishPresence(presence, observedReplacement);
+        return needReenumerate;
     }
 
     public void Dispose()

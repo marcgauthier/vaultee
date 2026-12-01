@@ -14,6 +14,9 @@ internal interface IVaultImportDialogs
 
 internal sealed class VaultImportDialogs : IVaultImportDialogs
 {
+    internal Func<IWin32Window, string, string, MessageBoxButtons, MessageBoxIcon, MessageBoxDefaultButton, DialogResult> ConfirmMessage =
+        (owner, text, caption, buttons, icon, defaultButton) => MessageBox.Show(owner, text, caption, buttons, icon, defaultButton);
+
     public string? SelectFile(Form owner)
     {
         using var file = new OpenFileDialog
@@ -29,7 +32,7 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
     {
         if (selectedSigner is not null)
         {
-            var choice = MessageBox.Show(owner,
+            var choice = ConfirmMessage(owner,
                 "Use the currently selected signing certificate to verify this archive? Choose No to browse for the independently trusted source certificate.",
                 "Choose archive signing certificate", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
             if (choice == DialogResult.Cancel)
@@ -64,5 +67,5 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
         return result;
     }
 
-    public bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate) => MessageBox.Show(owner, $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? Existing items will be replaced after an encrypted local backup is saved.", "Import vault", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+    public bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate) => ConfirmMessage(owner, $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? Existing items will be replaced after an encrypted local backup is saved.", "Import vault", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
 }

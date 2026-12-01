@@ -46,6 +46,46 @@ public static class CertificateSelector
     private const uint NCryptImplHardwareFlag = 0x00000001u;
     private const uint NCryptImplRemovableFlag = 0x00000008u;
 
+    // A failed inspection and an unfamiliar provider both require monitoring.
+    public static bool IsVerifiedNonCardKey(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (!OperatingSystem.IsWindows())
+            return false;
+        try
+        {
+            using RSA? rsa = certificate.GetRSAPrivateKey();
+            if (rsa is RSACng cng)
+            {
+                using CngKey key = cng.Key;
+                string? provider = key.Provider?.Provider;
+                if (provider is not ("Microsoft Software Key Storage Provider" or "Microsoft Platform Crypto Provider"))
+                    return false;
+                if (key.IsEphemeral)
+                    return provider == "Microsoft Software Key Storage Provider";
+                using SafeNCryptProviderHandle handle = key.ProviderHandle;
+                return !handle.IsInvalid &&
+                    NCryptGetProperty(handle, "Impl Type", out uint flags, sizeof(uint), out _, 0) == 0 &&
+                    (flags & NCryptImplRemovableFlag) == 0 &&
+                    (provider == "Microsoft Platform Crypto Provider" || (flags & NCryptImplHardwareFlag) == 0);
+            }
+            if (rsa is RSACryptoServiceProvider csp)
+            {
+                var info = csp.CspKeyContainerInfo;
+                return !info.HardwareDevice && !info.Removable && info.ProviderName is
+                    ("Microsoft Enhanced RSA and AES Cryptographic Provider" or
+                     "Microsoft Enhanced Cryptographic Provider v1.0" or
+                     "Microsoft Strong Cryptographic Provider" or
+                     "Microsoft Base Cryptographic Provider v1.0");
+            }
+            return false;
+        }
+        catch (CryptographicException)
+        {
+            return false;
+        }
+    }
+
     // Inspects whether a certificate's private key is hardware-backed (PKI smart
     // card / TPM) and/or exportable through Windows CNG or legacy CryptoAPI CSP.
     public static PrivateKeyProtectionInfo InspectPrivateKeyProtection(X509Certificate2 cert)

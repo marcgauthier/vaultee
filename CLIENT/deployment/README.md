@@ -1,7 +1,11 @@
 # Windows client production deployment
 
 Install supported Windows 11, the Desktop Runtime that matches the selected Vaultee executable,
-and the Entrust provider and reader drivers. Run the app as a standard user.
+and the required smart-card provider and reader drivers. These prerequisites may
+require administrator privileges to provision. Run Vaultee directly or use
+`/install` under the intended standard Windows user account. The installer writes
+the executable and shortcut to that user's profile and registers Installed Apps
+and the optional startup entry under `HKEY_CURRENT_USER`.
 The .NET 8 build is available for environments that require compatibility. Microsoft
 ended .NET 8 support on November 10, 2026. Use .NET 10 for deployments that require an
 actively serviced runtime. [Microsoft lifecycle](https://learn.microsoft.com/en-us/lifecycle/products/microsoft-net-and-net-core)

@@ -26,6 +26,8 @@ The tests use the existing dependency-free runners; no NuGet test framework or e
 | Windows session cancellation/unlock races, capture-affinity recreation and closing secret dialogs | Windows session/capture tests |
 | Real DPAPI, real card encryption/signing/transfer and replacement-card renewal | DPAPI test and opt-in hardware cases |
 | Actual Windows Run entry enable/disable and exact prior-value restoration | Opt-in windows-login test |
+| Standard-user execution levels in the four published Windows executables | Release manifest check |
+| Blocked upgrades and retries after shortcut or registration failures | Windows installer failure tests |
 
 The expanded suite adds 30 controller workflows, three local-certificate selection/lookup cases, five import-dialog cases, twelve interactive UI cases, two hardware cases and one login integration case (53 tests). Existing Core and Windows security tests remain in place. UI tests exercise actual WinForms controls and dialogs rather than checking source text.
 
@@ -77,6 +79,43 @@ Remove-Item Env:VAULTEE_TEST_WINDOWS_INTERACTIVE
 The filter ui/ runs only the twelve new UI cases. The filter windows/clipboard runs the clipboard group. Leave the interactive flag unset for unattended software-only runs; desktop cases are reported as skipped.
 
 To test the real Run entry separately on a test account, set VAULTEE_TEST_WINDOWS_LOGIN=1 and filter windows-login/. That test preserves the original Vaultee registry value and restores it in a finally block, but process termination can prevent cleanup; use a disposable test account.
+
+## Check release execution levels
+
+On Windows, pass the directory containing the four executables staged for release:
+
+~~~powershell
+powershell.exe -NoProfile -File .\CLIENT\tests\Test-ReleaseExecutionLevel.ps1 -ArtifactDirectory .\build
+~~~
+
+The checker reads the embedded process manifest without launching the executable. It requires `level="asInvoker"` and `uiAccess="false"` on the .NET 8 and .NET 10 x64 and ARM64 files. Missing or unreadable executables and invalid manifest settings fail the check.
+
+Run the checker regression in Windows PowerShell:
+
+~~~powershell
+powershell.exe -NoProfile -File .\CLIENT\tests\Test-ReleaseExecutionLevelFixtures.ps1
+~~~
+
+The regression generates disposable executables, accepts the expected manifest, and verifies rejection of `requireAdministrator` and `uiAccess="true"` independently. It reads the fixtures as data and leaves release binaries untouched.
+
+Run the Windows installer tests with `VAULTEE_TEST_FILTER=deployment/user-installer`. The failure cases hold the destination executable open or inject failures in shortcut creation and Installed Apps registration. They verify that retries complete setup, preserve the synthetic vault, and leave no temporary executable behind.
+
+## Standard-user installer acceptance
+
+Run this checklist for each runtime on a Windows machine of the corresponding native architecture. Use a fresh, disposable Windows account that is not an administrator and has no existing Vaultee installation or vault. Provision the matching .NET Desktop Runtime separately. Run all Vaultee commands in a regular PowerShell window under the disposable account.
+
+1. Double-click the staged executable. Verify that it opens **Welcome to Vaultee** without an elevation prompt. Close the setup window.
+2. Run the same executable with `/install` and select **Start Vaultee automatically when Windows starts**. Verify that installation completes without elevation. Check for `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, the Vaultee shortcut in the current user's Start Menu, and the Vaultee entry in **Installed Apps**. The entry should be registered under `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vaultee`.
+3. Check that the `Vaultee` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` points to the installed executable. Launch Vaultee from its shortcut, verify that setup opens without elevation, and close it.
+4. Run `/install` again and clear the startup checkbox. Verify that the `Vaultee` Run value is removed.
+5. Create a harmless marker file in `%LOCALAPPDATA%\Vaultee`. Run `& "$env:LOCALAPPDATA\Programs\Vaultee\Vaultee.exe" /uninstall` and confirm removal. Verify that there is no elevation prompt, that the executable is removed after the uninstaller exits, and that the shortcut, Installed Apps entry, and Run value are gone. Verify that the marker file is still present.
+
+Record the staged executable's name, Windows build, and pass/fail status for each combination. Mark untested combinations as pending.
+
+| Runtime | x64 live acceptance | ARM64 live acceptance |
+| --- | --- | --- |
+| .NET 8 | Pending | Pending |
+| .NET 10 | Pending | Pending |
 
 ## Run real-card tests
 
@@ -156,5 +195,11 @@ The release regression suite covers restoration with an expired public signer an
 The .NET 10 Release build passed with zero warnings and errors. Core passed 130 tests. Interactive Windows passed 105 tests with three opt-in skips covering two real-card cases and the login registry integration. Both independent current-user DPAPI probes passed. In a clean source copy, `build.bat` and `build.bat --no-restore` each produced a single Windows x64 executable with product version 1.0.0. Authenticode signing and physical cross-profile recovery acceptance are pending.
 
 The signed-publish script passed seven staging and verification checks with simulated Authenticode results. It rejected an unexpected executable, extra output, a wrong version, a wrong signer, a missing timestamp and an existing destination. It promoted the expected v1.0.0 binary and reported its SHA-256 when verification succeeded.
+
+## Menu and dialog coverage tests
+
+The `UiCoverageTests` suite (31 tests) covers menu wiring and dialog behaviors the workflow suites never clicked: File-menu recovery sheet/License/generator/settings, Items-menu delete confirmation (both choices), signer revocation, password/note copying, signer enrollment, encryption renewal and phrase rotation with its new sheet. It also covers recovery-sheet print rendering (including tiny printable areas and the locked-session guard), URL-launch failure handling, first-run creation errors without certificates, production import-dialog signer choice and replacement confirmation, deployment report path validation, export filename shape, self-removal command escaping, unlock-form certificate disposal, settings certificate disposal and validation, invalid phrase entry, controller certificate disposal, and entry-point argument parsing.
+
+Confirmations and error dialogs use internal test hooks (`MainForm.ConfirmHandler`, `FirstRunForm.ErrorHandler`, `VaultImportDialogs.ConfirmMessage`) that default to the production `MessageBox` calls; production behavior is unchanged. Native file pickers, the print dialog itself, browser launching, single-instance mutex handling, and the install/uninstall UI flows remain manual acceptance: they need real user interaction or machine state that automation cannot drive.
 
 The .NET 8 and .NET 10 targets each built with zero warnings or errors, passed all 131 Core tests, and produced a single Windows x64 executable. Both targets passed the public-certificate loader test, including rejection of a private-key bundle. The signing script selected and reported the requested target in simulated signing runs. The .NET 8 interactive Windows rerun passed 105 tests with three opt-in skips after a clipboard expiry timeout in the first run. The .NET 10 unattended Windows run passed 62 tests with 46 skips.

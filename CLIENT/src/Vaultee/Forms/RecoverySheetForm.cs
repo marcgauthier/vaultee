@@ -19,15 +19,17 @@ public sealed class RecoverySheetForm : SecretForm
     private const int QuietModules = 4;
     private const int ModulePixels = 6;
 
-    private readonly string _phrase;
+    private readonly CancellationToken _session;
+    private string? _phrase;
     private readonly Label _lblWords = new() { AutoSize = true, Font = new Font(FontFamily.GenericMonospace, 11) };
     private readonly PictureBox _picQr = new() { SizeMode = PictureBoxSizeMode.CenterImage };
     private readonly Label _lblWarn = new() { AutoSize = true, MaximumSize = new Size(550, 0) };
 
     public RecoverySheetForm(string phrase)
     {
-        FormAppearance.Initialize(this);
         ArgumentException.ThrowIfNullOrEmpty(phrase);
+        _session = SessionSecurity.OperationToken;
+        FormAppearance.Initialize(this);
         _phrase = phrase;
         _ = Handle; // Capture exclusion must succeed before showing secret controls.
         Text = "Vault recovery sheet";
@@ -127,51 +129,90 @@ public sealed class RecoverySheetForm : SecretForm
         }
     }
 
+    internal override CancellationToken DialogLifetime => _session;
+
+    private bool CanPrint() => _phrase is not null && SessionSecurity.TryRunWhileCurrent(_session, static () => { });
+
+    internal void PrintRecoveryPage(object? sender, PrintPageEventArgs args)
+    {
+        string? phrase = _phrase;
+        if (phrase is null || !CanPrint())
+        {
+            args.Cancel = true;
+            return;
+        }
+
+        Graphics g = args.Graphics!;
+        string[] words = phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        float y = args.MarginBounds.Top;
+        using var title = new Font(FontFamily.GenericSansSerif, 16, FontStyle.Bold);
+        using var body = new Font(FontFamily.GenericMonospace, 12);
+        using var small = new Font(FontFamily.GenericSansSerif, 9);
+        g.DrawString("Vaultee vault recovery sheet", title, Brushes.Black, args.MarginBounds.Left, y);
+        y += 40;
+        for (int i = 0; i < words.Length; i++)
+        {
+            g.DrawString($"{i + 1}. {words[i]}", body, Brushes.Black, args.MarginBounds.Left, y);
+            y += 20;
+        }
+        y += 12;
+        using (Bitmap qr = RenderQr(phrase))
+        {
+            int size = Math.Max(1, Math.Min(280, args.MarginBounds.Width));
+            g.DrawImage(qr, args.MarginBounds.Left, y, size, size);
+            y += size + 12;
+        }
+        var wrap = new RectangleF(args.MarginBounds.Left, y, Math.Max(0, args.MarginBounds.Width), Math.Max(0, args.MarginBounds.Bottom - y));
+        g.DrawString(_lblWarn.Text, small, Brushes.Black, wrap);
+        args.HasMorePages = false;
+        args.Cancel |= !CanPrint();
+    }
+
     private void OnPrint(object? sender, EventArgs e)
     {
+        PrintWithConfirmation(doc =>
+        {
+            using var dialog = new PrintDialog { Document = doc, UseEXDialog = true };
+            return dialog.ShowDialog(this);
+        }, doc => doc.Print());
+    }
+
+    internal void PrintWithConfirmation(Func<PrintDocument, DialogResult> confirm, Action<PrintDocument> submit)
+    {
         SessionSecurity.RequireUnlocked();
-        using var doc = new PrintDocument();
-        doc.DocumentName = "Vaultee recovery sheet";
-        string[] words = _phrase.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        doc.PrintPage += (_, args) =>
-        {
-            Graphics g = args.Graphics!;
-            float y = args.MarginBounds.Top;
-            using var title = new Font(FontFamily.GenericSansSerif, 16, FontStyle.Bold);
-            using var body = new Font(FontFamily.GenericMonospace, 12);
-            using var small = new Font(FontFamily.GenericSansSerif, 9);
-            g.DrawString("Vaultee vault recovery sheet", title, Brushes.Black, args.MarginBounds.Left, y);
-            y += 40;
-            for (int i = 0; i < words.Length; i++)
-            {
-                g.DrawString($"{i + 1}. {words[i]}", body, Brushes.Black, args.MarginBounds.Left, y);
-                y += 20;
-            }
-            y += 12;
-            using (Bitmap qr = RenderQr(_phrase))
-            {
-                int size = Math.Min(280, args.MarginBounds.Width);
-                g.DrawImage(qr, args.MarginBounds.Left, y, size, size);
-                y += size + 12;
-            }
-            var wrap = new RectangleF(args.MarginBounds.Left, y, args.MarginBounds.Width, args.MarginBounds.Bottom - y);
-            g.DrawString(_lblWarn.Text, small, Brushes.Black, wrap);
-            args.HasMorePages = false;
-        };
-        using var dialog = new PrintDialog { Document = doc, UseEXDialog = true };
-        if (dialog.ShowDialog(this) == DialogResult.OK)
-        {
-            doc.Print();
-        }
+        if (!CanPrint())
+            return;
+
+        using var doc = new PrintDocument { DocumentName = "Vaultee recovery sheet" };
+        // Recheck at the printer callbacks without holding the session gate across a driver call.
+        doc.BeginPrint += (_, args) => args.Cancel |= !CanPrint();
+        doc.PrintPage += PrintRecoveryPage;
+        doc.EndPrint += (_, args) => args.Cancel |= !CanPrint();
+        if (confirm(doc) == DialogResult.OK && CanPrint())
+            submit(doc);
     }
 
     protected override void ClearSecretControls()
     {
+        _phrase = null;
         _lblWords.Text = "";
         if (_picQr.Image is not null)
         {
             _picQr.Image.Dispose();
             _picQr.Image = null;
         }
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e)
+    {
+        ClearSecretControls();
+        base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing && !IsDisposed)
+            ClearSecretControls();
+        base.Dispose(disposing);
     }
 }

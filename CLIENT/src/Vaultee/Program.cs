@@ -10,29 +10,33 @@ internal static class Program
     // Single application instance.
     private const string MutexName = @"Global\Vaultee-7d2f9a41-single-instance";
 
+    internal static (bool Install, bool Uninstall, bool StartHidden) ParseArgs(string[] args) => (
+        args.Any(a => a.Equals("/install", StringComparison.OrdinalIgnoreCase) || a.Equals("--install", StringComparison.OrdinalIgnoreCase)),
+        args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase) || a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase)),
+        args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase)));
+
     [STAThread]
     private static void Main(string[] args)
     {
         if (!ProductionBootstrap.Start())
             return;
-        bool isInstall = args.Any(a => a.Equals("/install", StringComparison.OrdinalIgnoreCase) || a.Equals("--install", StringComparison.OrdinalIgnoreCase));
-        bool isUninstall = args.Any(a => a.Equals("/uninstall", StringComparison.OrdinalIgnoreCase) || a.Equals("--uninstall", StringComparison.OrdinalIgnoreCase));
+        var options = ParseArgs(args);
 
         using var mutex = new Mutex(true, MutexName, out bool createdNew);
         if (!createdNew)
         {
             MessageBox.Show(
-                isInstall || isUninstall ? "Close Vaultee before installing or uninstalling." : "Vaultee is already running.",
+                options.Install || options.Uninstall ? "Close Vaultee before installing or uninstalling." : "Vaultee is already running.",
                 "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Information);
             return;
         }
         ApplicationConfiguration.Initialize();
-        if (isInstall)
+        if (options.Install)
         {
             RunInstall(mutex);
             return;
         }
-        if (isUninstall)
+        if (options.Uninstall)
         {
             RunUninstall();
             return;
@@ -53,17 +57,21 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         SessionSecurity.Initialize();
         using var controller = new AppController();
-        bool startHidden = args.Any(a => a.Equals("--tray", StringComparison.OrdinalIgnoreCase));
+        bool startHidden = options.StartHidden;
         bool requireLogin = controller.Store.Exists;
         // Saved connection preferences alone cannot complete enrollment after
         // a rejected or interrupted account-authentication attempt.
         if (!requireLogin)
         {
             using var first = new FirstRunForm(controller);
-            if (first.ShowDialog() != DialogResult.OK)
+            void CloseSetupOnLock(object? sender, EventArgs e) => first.Close();
+            SessionSecurity.Locked += CloseSetupOnLock;
+            try
             {
-                return;
+                if (SessionSecurity.IsLocked || first.ShowDialog() != DialogResult.OK)
+                    return;
             }
+            finally { SessionSecurity.Locked -= CloseSetupOnLock; }
             controller.ReloadCertificates();
         }
         else
@@ -72,7 +80,6 @@ internal static class Program
             SessionSecurity.Lock();
         }
         using var idle = new InactivityLock(() => controller.Settings.EffectiveIdleLockMinutes());
-        using var cardMonitor = new SmartCardMonitor(SessionSecurity.Lock);
         Application.AddMessageFilter(idle);
         try { Application.Run(new MainForm(controller, showLoginOnStart: requireLogin && !startHidden)); }
         finally { Application.RemoveMessageFilter(idle); }

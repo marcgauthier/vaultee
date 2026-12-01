@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 using Vaultee.Core.Certificates;
 using Vaultee.Services;
@@ -145,17 +144,7 @@ public sealed class UnlockForm : Form
             repoLink.VisitedLinkColor = linkColor;
             repoLink.ActiveLinkColor = FormAppearance.Ink;
         }
-        repoLink.LinkClicked += (_, _) =>
-        {
-            try
-            {
-                using var _ = Process.Start(new ProcessStartInfo(RepositoryUrl) { UseShellExecute = true });
-            }
-            catch
-            {
-                MessageBox.Show(this, "Unable to open the browser for " + RepositoryUrl, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-        };
+        repoLink.LinkClicked += (_, _) => AboutForm.OpenUrl(this, RepositoryUrl);
         layout.Controls.Add(repoLink, 0, 5);
 
         Controls.Add(layout);
@@ -182,8 +171,16 @@ public sealed class UnlockForm : Form
         string? currentEnc = (encBox.SelectedItem as CertItem)?.Thumbprint ?? controller.Settings.EncThumbprint;
         string? currentSign = (signBox.SelectedItem as CertItem)?.Thumbprint ?? controller.Settings.SignThumbprint;
         var certificates = controller.AvailableCertificates();
-        Populate(encBox, certificates, currentEnc, CertificateSelector.IsEncryptionCandidate);
-        Populate(signBox, certificates, currentSign, CertificateSelector.IsSigningCandidate);
+        try
+        {
+            Populate(encBox, certificates, currentEnc, CertificateSelector.IsEncryptionCandidate);
+            Populate(signBox, certificates, currentSign, CertificateSelector.IsSigningCandidate);
+        }
+        finally
+        {
+            foreach (var cert in certificates)
+                cert.Dispose();
+        }
     }
 
     internal void ShowPrompt()

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/vaultee.jpg" alt="Vaultee" width="420" />
+  <img src="../images/vaultee_white.jpg" alt="Vaultee" width="420" />
 </p>
 
 # Download Vaultee for Windows
@@ -47,18 +47,20 @@ Compare the SHA-256 value against the table above. Signed releases are signed vi
 
 ## Install or Run
 
-1. **Per-user installation (recommended, no administrator privileges required)**:
+Open a regular PowerShell window under the Windows account that will use Vaultee. Launching Vaultee, installing it with `/install`, and removing it with `/uninstall` all work with standard-user privileges. The matching .NET Desktop Runtime and any required smart-card middleware or drivers are separate prerequisites that your administrator may need to install.
+
+1. **Per-user installation**
    ```powershell
    .\Vaultee-net10-win-x64.exe /install
    ```
    Installs Vaultee into `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut, registers Vaultee in Windows **Installed Apps**, and asks whether Vaultee should start with Windows. Vault data is stored in `%LOCALAPPDATA%\Vaultee`.
 
-2. **Uninstall (preserves vault data)**:
+2. **Uninstall and preserve vault data**
    ```powershell
-   "%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe" /uninstall
+   & "$env:LOCALAPPDATA\Programs\Vaultee\Vaultee.exe" /uninstall
    ```
 
-3. **Portable run**: You can also run any downloaded executable directly without `/install`; it still stores your encrypted vault in `%LOCALAPPDATA%\Vaultee`.
+3. **Portable run**. Double-click the downloaded executable to start Vaultee. Portable mode stores your encrypted vault in `%LOCALAPPDATA%\Vaultee`.
 
 ---
 

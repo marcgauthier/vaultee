@@ -18,6 +18,9 @@ internal static class DeploymentAndIdleTests
         TestRunner.Add("deployment/report-local-certificates-and-failed-probes", Report);
         TestRunner.Add("deployment/real-probes-record-result-without-vault", RealReport);
         TestRunner.Add("deployment/user-installer-install-and-uninstall", UserInstallUninstall);
+        TestRunner.Add("deployment/user-installer-blocked-upgrade-preserves-installation", BlockedUpgrade);
+        TestRunner.Add("deployment/user-installer-retry-after-shortcut-failure", () => RetryPartialInstall(failAtShortcut: true));
+        TestRunner.Add("deployment/user-installer-retry-after-registration-failure", () => RetryPartialInstall(failAtShortcut: false));
     }
     private static void Interactive()
     {
@@ -214,5 +217,109 @@ internal static class DeploymentAndIdleTests
             if (Directory.Exists(root))
                 Directory.Delete(root, true);
         }
+    }
+
+    private sealed class InstallerFixture : IDisposable
+    {
+        private readonly string root = Directory.CreateTempSubdirectory("vaultee-install-failure-").FullName;
+        private readonly string vaultPath;
+        private readonly byte[] vaultBytes = [1, 2, 3, 4];
+        private readonly byte[] replacementBytes = [0x4D, 0x5A, 2];
+
+        internal UserInstaller.Paths Paths { get; }
+        internal string Source { get; }
+        internal string SettingsPath => Path.Combine(Paths.DataDirectory, "local-settings.json");
+        internal int Registrations { get; private set; }
+        internal string? StartupPath { get; private set; }
+        internal UserInstaller.EnvironmentHooks Hooks => new(
+            UserInstaller.CreateWindowsShortcut,
+            (paths, _, _) =>
+            {
+                Assert.Equal(Paths.InstalledExePath, paths.InstalledExePath);
+                Registrations++;
+            },
+            () => throw new InvalidOperationException("Unexpected uninstall registration removal."),
+            (enabled, path) => StartupPath = enabled ? path : null,
+            _ => throw new InvalidOperationException("Unexpected executable removal."));
+
+        internal InstallerFixture()
+        {
+            string installDir = Path.Combine(root, "Programs", "Vaultee");
+            string dataDir = Path.Combine(root, "Data");
+            Paths = new(installDir, Path.Combine(installDir, "Vaultee.exe"), dataDir, Path.Combine(root, "StartMenu", "Vaultee.lnk"));
+            Directory.CreateDirectory(installDir);
+            Directory.CreateDirectory(dataDir);
+            vaultPath = Path.Combine(dataDir, "vault.vlt");
+            File.WriteAllBytes(vaultPath, vaultBytes);
+            Source = Path.Combine(root, "Vaultee-download.exe");
+            File.WriteAllBytes(Source, replacementBytes);
+        }
+
+        internal void AssertVaultAndTemporaryFiles()
+        {
+            Assert.True(vaultBytes.SequenceEqual(File.ReadAllBytes(vaultPath)), "Installer modified vault data.");
+            Assert.False(Directory.EnumerateFiles(Paths.InstallDirectory, ".Vaultee.install-*.tmp").Any(),
+                "Installer left a staged executable behind.");
+        }
+
+        internal void AssertInstalled()
+        {
+            Assert.True(replacementBytes.SequenceEqual(File.ReadAllBytes(Paths.InstalledExePath)), "Replacement executable differs from the source.");
+            Assert.True(File.Exists(Paths.StartMenuShortcutPath), "Start Menu shortcut is missing.");
+            Assert.Equal(1, Registrations);
+            Assert.Equal(Paths.InstalledExePath, StartupPath);
+            Assert.True(AppSettings.Load(SettingsPath).LaunchAtLogin, "Startup preference was not saved.");
+            AssertVaultAndTemporaryFiles();
+        }
+
+        public void Dispose() => Directory.Delete(root, recursive: true);
+    }
+
+    private static void BlockedUpgrade()
+    {
+        using var fixture = new InstallerFixture();
+        byte[] previousExe = [0x4D, 0x5A, 1];
+        File.WriteAllBytes(fixture.Paths.InstalledExePath, previousExe);
+        new AppSettings { LaunchAtLogin = false }.Save(fixture.SettingsPath);
+        byte[] previousSettings = File.ReadAllBytes(fixture.SettingsPath);
+
+        using (File.Open(fixture.Paths.InstalledExePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            var error = Assert.Throws<Exception>(() => UserInstaller.Install(fixture.Source, true, fixture.Paths, fixture.Hooks));
+            Assert.True(error is IOException or UnauthorizedAccessException,
+                "Windows should report an I/O or access error for a blocked replacement.");
+            Assert.True(previousExe.SequenceEqual(File.ReadAllBytes(fixture.Paths.InstalledExePath)), "Blocked upgrade replaced the existing executable.");
+            Assert.True(previousSettings.SequenceEqual(File.ReadAllBytes(fixture.SettingsPath)), "Blocked upgrade changed the saved preferences.");
+            Assert.False(File.Exists(fixture.Paths.StartMenuShortcutPath), "Blocked upgrade created a shortcut.");
+            Assert.Equal(0, fixture.Registrations);
+            Assert.True(fixture.StartupPath is null, "Blocked upgrade changed the startup entry.");
+            fixture.AssertVaultAndTemporaryFiles();
+        }
+
+        UserInstaller.Install(fixture.Source, true, fixture.Paths, fixture.Hooks);
+        fixture.AssertInstalled();
+    }
+
+    private static void RetryPartialInstall(bool failAtShortcut)
+    {
+        using var fixture = new InstallerFixture();
+        var failure = new IOException("Synthetic installer integration failure.");
+        var hooks = fixture.Hooks;
+        var failingHooks = failAtShortcut
+            ? hooks with { CreateShortcut = (_, _, _) => throw failure }
+            : hooks with { RegisterUninstall = (_, _, _) => throw failure };
+
+        var actual = Assert.Throws<IOException>(() => UserInstaller.Install(fixture.Source, true, fixture.Paths, failingHooks));
+        Assert.True(ReferenceEquals(failure, actual), "Installation failed before reaching the injected error.");
+        Assert.True(File.ReadAllBytes(fixture.Source).SequenceEqual(File.ReadAllBytes(fixture.Paths.InstalledExePath)),
+            "Partial installation did not reach the executable copy.");
+        Assert.Equal(!failAtShortcut, File.Exists(fixture.Paths.StartMenuShortcutPath));
+        Assert.Equal(0, fixture.Registrations);
+        Assert.True(fixture.StartupPath is null, "Partial installation added a startup entry.");
+        Assert.False(File.Exists(fixture.SettingsPath), "Partial installation saved startup preferences early.");
+        fixture.AssertVaultAndTemporaryFiles();
+
+        UserInstaller.Install(fixture.Source, true, fixture.Paths, hooks);
+        fixture.AssertInstalled();
     }
 }

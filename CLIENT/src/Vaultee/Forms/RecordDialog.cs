@@ -99,6 +99,7 @@ public sealed class RecordDialog : SecretForm
                 return;
             }
             _passwordVisible = true;
+            SessionSecurity.RequireUnlocked();
             _txtPass.UseSystemPasswordChar = false;
             _btnShow.Text = "Hide";
             _btnShow.AccessibleName = "Hide password";

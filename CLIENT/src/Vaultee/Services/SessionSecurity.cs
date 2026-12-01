@@ -11,6 +11,8 @@ internal static class SessionSecurity
     private static long _generation;
     private static CancellationTokenSource _lifetime = new();
     private static CancellationTokenSource? _unlockAttempt;
+    private static Func<bool>? _cardGuard;
+    private static Func<bool>? _unlockCardGuard;
     private static SynchronizationContext? _ui;
     public static event EventHandler? Locked;
     // Only synchronous, thread-safe cleanup may subscribe. The session gate is held.
@@ -42,6 +44,7 @@ internal static class SessionSecurity
         {
             lock (Gate)
             {
+                RequireUnlocked();
                 token.ThrowIfCancellationRequested();
                 if (authorizePublication is null)
                     publication();
@@ -55,7 +58,7 @@ internal static class SessionSecurity
     {
         lock (Gate)
         {
-            if (_locked || session != _lifetime.Token)
+            if (_locked || session != _lifetime.Token || _cardGuard?.Invoke() == false)
                 return false;
             action();
             return true;
@@ -77,22 +80,72 @@ internal static class SessionSecurity
     public static void RequireUnlocked()
     {
         lock (Gate)
-        if (_locked)
-            throw new InvalidOperationException("Application locked. Choose Unlock before opening secrets.");
+        {
+            if (_locked)
+                throw new InvalidOperationException("Application locked. Choose Unlock before opening secrets.");
+            if (_cardGuard?.Invoke() == false)
+                throw new SmartCardMonitoringException();
+        }
     }
-    public static void Lock()
+
+    internal static void RequireCardMonitoring(SmartCardMonitor monitor, CancellationToken? unlockAttempt = null)
     {
         lock (Gate)
         {
-            _generation++;
-            _unlockAttempt?.Cancel();
-            if (_locked)
+            if (unlockAttempt is { } attempt)
+            {
+                attempt.ThrowIfCancellationRequested();
+                if (_unlockAttempt?.Token != attempt)
+                    throw new InvalidOperationException("Unlock attempt is no longer current.");
+            }
+            else
+            {
+                RequireUnlocked();
+            }
+
+            var snapshot = monitor.Status;
+            if (!snapshot.Healthy || !snapshot.CardPresent)
+                throw new SmartCardMonitoringException();
+
+            bool StillMonitored()
+            {
+                var current = monitor.Status;
+                return current.Healthy && current.CardPresent && current.Generation == snapshot.Generation;
+            }
+
+            if (unlockAttempt.HasValue)
+                _unlockCardGuard ??= StillMonitored;
+            else
+                _cardGuard ??= StillMonitored;
+        }
+    }
+
+    internal static void SmartCardMonitoringInterrupted(bool hadCard) => LockCore(cardEvent: true, hadCard: hadCard);
+
+    public static void Lock() => LockCore(cardEvent: false, hadCard: false);
+
+    private static void LockCore(bool cardEvent, bool hadCard)
+    {
+        lock (Gate)
+        {
+            bool lockSession = !cardEvent || hadCard || _cardGuard is not null;
+            if (lockSession || _unlockCardGuard is not null)
+            {
+                _generation++;
+                try { _unlockAttempt?.Cancel(); }
+                catch (AggregateException) { } // A dialog callback cannot prevent session invalidation.
+            }
+            if (!lockSession || _locked)
                 return;
             _locked = true;
-            ClearingSecrets?.Invoke();
-            _lifetime.Cancel();
+            _cardGuard = null;
+            try { ClearingSecrets?.Invoke(); }
+            finally
+            {
+                try { _lifetime.Cancel(); }
+                finally { _ui?.Post(_ => Locked?.Invoke(null, EventArgs.Empty), null); }
+            }
         }
-        _ui?.Post(_ => Locked?.Invoke(null, EventArgs.Empty), null);
     }
     public static void Unlock(Action verifyCertificates) => Unlock(_ => verifyCertificates());
 
@@ -116,17 +169,24 @@ internal static class SessionSecurity
             {
                 if (generation != _generation || !DesktopAvailable())
                     throw new InvalidOperationException("Session changed during unlock. Try again.");
+                if (_unlockCardGuard?.Invoke() == false)
+                    throw new SmartCardMonitoringException();
                 if (_locked)
                 {
                     _lifetime.Dispose();
                     _lifetime = new();
                     _locked = false;
                 }
+                _cardGuard ??= _unlockCardGuard;
             }
         }
         finally
         {
-            lock (Gate) _unlockAttempt = null;
+            lock (Gate)
+            {
+                _unlockAttempt = null;
+                _unlockCardGuard = null;
+            }
         }
         Unlocked?.Invoke(null, EventArgs.Empty);
     }

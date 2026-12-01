@@ -24,7 +24,13 @@ public sealed class ClipboardService : IDisposable
 
     public void Copy(string text)
     {
-        SessionSecurity.RequireUnlocked();
+        var session = SessionSecurity.OperationToken;
+        if (!SessionSecurity.TryRunWhileCurrent(session, () => Publish(text)))
+            throw new OperationCanceledException();
+    }
+
+    private void Publish(string text)
+    {
         if (!Open())
             throw new ExternalException("Clipboard unavailable; password was not copied.");
         try

@@ -3,6 +3,9 @@ using Vaultee.Services;
 namespace Vaultee.Forms;
 public sealed class FirstRunForm : Form
 {
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<string>? ErrorHandler { get; set; }
+
     public FirstRunForm(AppController controller)
     {
         FormAppearance.Initialize(this);
@@ -19,6 +22,13 @@ public sealed class FirstRunForm : Form
         };
         Controls.Add(panel);
         panel.Controls.Add(new Label { Text = "Select your smart-card certificates, then create or import a vault. Older vault storage is left untouched.", AutoSize = true, MaximumSize = new Size(480, 0) });
+        void NotifyError(string message)
+        {
+            if (ErrorHandler is null)
+                MessageBox.Show(this, message);
+            else
+                ErrorHandler(message);
+        }
         void Button(string text, Action action)
         {
             var button = new Button
@@ -36,15 +46,19 @@ public sealed class FirstRunForm : Form
                 }
                 catch (RecoveryCertificateUnavailableException ex)
                 {
-                    MessageBox.Show(this, ex.Message);
+                    NotifyError(ex.Message);
                 }
                 catch (RevocationCheckPendingException ex)
                 {
-                    MessageBox.Show(this, ex.Message);
+                    NotifyError(ex.Message);
+                }
+                catch (SmartCardMonitoringException ex)
+                {
+                    NotifyError(ex.Message);
                 }
                 catch (Exception)
                 {
-                    MessageBox.Show(this, "The operation failed. Check the selected certificates, card and file; existing data was retained.");
+                    NotifyError("The operation failed. Check the selected certificates, card and file; existing data was retained.");
                 }
             };
         }
@@ -57,6 +71,7 @@ public sealed class FirstRunForm : Form
         });
         Button("Create vault", () =>
         {
+            controller.RequireSelectedKeyMonitoring();
             if (!controller.CertificatesReady)
                 throw new InvalidOperationException();
             if (!Vaultee.Core.Certificates.CertificateSelector.TestRsaOaepSha256(controller.EncCert!) || !Vaultee.Core.Certificates.CertificateSelector.TestRsaPssSha256(controller.SignCert!))

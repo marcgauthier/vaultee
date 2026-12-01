@@ -25,6 +25,7 @@ internal static class Program
         WorkflowTests.Register();
         RecoveryTransferTests.Register();
         UiWorkflowTests.Register();
+        UiCoverageTests.Register();
         HardwareTests.Register();
         DeploymentAndIdleTests.Register();
         SecurityControlsTests.Register();

@@ -27,6 +27,9 @@ public sealed class AppController : IDisposable
     internal Func<X509Certificate2, CertificateSelector.PrivateKeyProtectionInfo> KeyProtectionInspector { get; set; } = static cert => CertificateSelector.InspectPrivateKeyProtection(cert);
 
     private readonly PinCache pins = new();
+    private readonly SmartCardMonitor? cardMonitor;
+    private readonly bool ownsCardMonitor;
+    internal Func<X509Certificate2, bool> IsVerifiedNonCardKey { get; set; } = CertificateSelector.IsVerifiedNonCardKey;
     private readonly object revocationGate = new();
     private readonly Dictionary<string, CertificateSelector.RevocationStatus> revocationByThumbprint = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> pendingRevocation = new(StringComparer.OrdinalIgnoreCase);
@@ -42,10 +45,14 @@ public sealed class AppController : IDisposable
     internal X509Certificate2Collection AvailableCertificates() => certificateSource();
     public AppController(string directory) : this(directory, new WindowsDpapiProtector(), ReadWindowsCertificates)
     {
+        cardMonitor = new SmartCardMonitor(SessionSecurity.SmartCardMonitoringInterrupted);
+        ownsCardMonitor = true;
     }
 
-    internal AppController(string directory, IDataProtector protector, Func<X509Certificate2Collection> certificateSource, Func<DateTimeOffset>? clock = null)
+    internal AppController(string directory, IDataProtector protector, Func<X509Certificate2Collection> certificateSource,
+        Func<DateTimeOffset>? clock = null, SmartCardMonitor? cardMonitor = null)
     {
+        this.cardMonitor = cardMonitor;
         this.certificateSource = certificateSource;
         AppDirectory = directory;
         Settings = AppSettings.Load(Path.Combine(directory, "local-settings.json"));
@@ -62,16 +69,25 @@ public sealed class AppController : IDisposable
     public void ReloadCertificates()
     {
         var certificates = AvailableCertificates();
-        lock (revocationGate)
+        try
         {
-            certificateSelectionRevision++;
-            EncCert?.Dispose();
-            SignCert?.Dispose();
-            RecoveryCert?.Dispose();
-            EncCert = Settings.EncThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.EncThumbprint);
-            SignCert = Settings.SignThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.SignThumbprint);
-            RecoveryCert = Settings.RecoveryThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.RecoveryThumbprint);
-            BeginBackgroundRevocationCheck();
+            lock (revocationGate)
+            {
+                certificateSelectionRevision++;
+                EncCert?.Dispose();
+                SignCert?.Dispose();
+                RecoveryCert?.Dispose();
+                EncCert = Settings.EncThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.EncThumbprint);
+                SignCert = Settings.SignThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.SignThumbprint);
+                RecoveryCert = Settings.RecoveryThumbprint is null ? null : CertificateSelector.FindByThumbprint(certificates, Settings.RecoveryThumbprint);
+                BeginBackgroundRevocationCheck();
+            }
+        }
+        finally
+        {
+            foreach (var cert in certificates)
+                if (!ReferenceEquals(cert, EncCert) && !ReferenceEquals(cert, SignCert) && !ReferenceEquals(cert, RecoveryCert))
+                    cert.Dispose();
         }
     }
 
@@ -160,22 +176,38 @@ public sealed class AppController : IDisposable
         return RecoveryCert.GetRSAPublicKey() ?? throw new CryptographicException("Recovery public key unavailable.");
     }
 
-    internal void VerifyUnlock(Func<SecretBuffer?>? readRecoveryPhrase = null)
+    internal void RequireSelectedKeyMonitoring(CancellationToken? unlockAttempt = null)
+    {
+        RequireKeyMonitoring(EncCert, unlockAttempt);
+        RequireKeyMonitoring(SignCert, unlockAttempt);
+        RequireKeyMonitoring(RecoveryCert, unlockAttempt);
+    }
+
+    private void RequireKeyMonitoring(X509Certificate2? certificate, CancellationToken? unlockAttempt = null)
+    {
+        if (cardMonitor is not null && certificate is not null && !IsVerifiedNonCardKey(certificate))
+            SessionSecurity.RequireCardMonitoring(cardMonitor, unlockAttempt);
+    }
+
+    internal void VerifyUnlock(Func<SecretBuffer?>? readRecoveryPhrase = null, CancellationToken? unlockAttempt = null)
     {
         if (!CertificatesReady)
             throw new InvalidOperationException("Select usable encryption and signing certificates.");
+        RequireSelectedKeyMonitoring(unlockAttempt);
         var vault = Store.Load();
-        if (ProveActiveSigner(vault, SignCert!))
+        if (ProveActiveSigner(vault, SignCert!, unlockAttempt))
             return;
         VerifyRecoveryAuthority(vault, readRecoveryPhrase);
     }
 
-    private static bool ProveActiveSigner(LocalVaultSnapshot vault, X509Certificate2 cert)
+    private bool ProveActiveSigner(LocalVaultSnapshot vault, X509Certificate2 cert, CancellationToken? unlockAttempt = null)
     {
-        return !vault.RevokedKeys.Contains(vault.Identity.SigningKeyId)
-            && CertificateSelector.IsSigningCandidate(cert)
-            && CertificateSelector.SigningKeyIdForCertificate(cert) == vault.Identity.SigningKeyId
-            && CertificateSelector.TestRsaPssSha256(cert);
+        if (vault.RevokedKeys.Contains(vault.Identity.SigningKeyId) ||
+            !CertificateSelector.IsSigningCandidate(cert) ||
+            CertificateSelector.SigningKeyIdForCertificate(cert) != vault.Identity.SigningKeyId)
+            return false;
+        RequireKeyMonitoring(cert, unlockAttempt);
+        return CertificateSelector.TestRsaPssSha256(cert);
     }
 
     private void VerifyRecoveryAuthority(LocalVaultSnapshot vault, Func<SecretBuffer?>? readRecoveryPhrase)
@@ -248,6 +280,7 @@ public sealed class AppController : IDisposable
 
     private SecretActionContext BeginCertificateWrite(out CancellationToken session, bool signingOnly = false)
     {
+        RequireSelectedKeyMonitoring();
         (string Role, string? Thumbprint)[] certificates;
         long selectionRevision;
         lock (revocationGate)
@@ -312,13 +345,22 @@ public sealed class AppController : IDisposable
     }
     private RSA? OpenPrivateKey(string keyId)
     {
-        foreach (var cert in AvailableCertificates())
+        // The matched certificate itself is intentionally left for the finalizer:
+        // the returned RSA private-key object must stay usable after this returns.
+        var certificates = AvailableCertificates();
+        X509Certificate2? selected = null;
+        foreach (var cert in certificates)
         {
-            if (cert.HasPrivateKey && CertificateSelector.KeyIdForCertificate(cert) == keyId)
-                return cert.GetRSAPrivateKey();
+            if (selected is null && cert.HasPrivateKey && CertificateSelector.KeyIdForCertificate(cert) == keyId)
+                selected = cert;
+            else
+                cert.Dispose();
         }
 
-        return null;
+        if (selected is null)
+            return null;
+        RequireKeyMonitoring(selected);
+        return selected.GetRSAPrivateKey();
     }
 
     public SecretRecord OpenRecord(string id, SecretOperationLease.Lease lease)
@@ -558,6 +600,7 @@ public sealed class AppController : IDisposable
 
     internal LocalVaultSnapshot ReadImport(string path, X509Certificate2 sourceSigner)
     {
+        RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
         using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
         VaultSignatures.RequireRsaSize(sign.KeySize);
@@ -575,6 +618,7 @@ public sealed class AppController : IDisposable
 
     public void Import(LocalVaultSnapshot candidate, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null)
     {
+        RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
         Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
         pins.Clear();
@@ -705,6 +749,8 @@ public sealed class AppController : IDisposable
 
     public void Dispose()
     {
+        if (ownsCardMonitor)
+            cardMonitor?.Dispose();
         disposed = true;
         SessionSecurity.ClearingSecrets -= pins.Clear;
         lock (revocationGate)

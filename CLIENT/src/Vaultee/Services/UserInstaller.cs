@@ -152,6 +152,13 @@ internal sealed class UserInstaller
         Registry.CurrentUser.DeleteSubKeyTree(UninstallSubKey, throwOnMissingSubKey: false);
     }
 
+    internal static string SelfRemovalCommand(string fullExe, string directory)
+    {
+        string exe = fullExe.Replace("%", "%%");
+        string dir = directory.Replace("%", "%%");
+        return $"timeout /t 2 /nobreak >nul & del /f /q \"{exe}\" & rmdir \"{dir}\" 2>nul";
+    }
+
     private static void DeleteOrScheduleSelfRemoval(string exePath)
     {
         string fullExe = Path.GetFullPath(exePath);
@@ -166,7 +173,7 @@ internal sealed class UserInstaller
                 WindowStyle = ProcessWindowStyle.Hidden
             };
             start.ArgumentList.Add("/c");
-            start.ArgumentList.Add($"timeout /t 2 /nobreak >nul & del /f /q \"{fullExe}\" & rmdir \"{dir}\" 2>nul");
+            start.ArgumentList.Add(SelfRemovalCommand(fullExe, dir));
             using var _ = Process.Start(start);
             return;
         }

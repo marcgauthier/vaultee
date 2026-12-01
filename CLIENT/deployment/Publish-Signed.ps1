@@ -144,6 +144,7 @@ if ($PSCmdlet.ParameterSetName -eq 'SignExisting') {
 }
 
 $project = Join-Path $PSScriptRoot '../src/Vaultee/Vaultee.csproj'
+$artifacts = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "../../obj/vaultee-signed-publish/$TargetFramework/$Runtime"))
 if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
     $OutputDirectory = Join-Path $PSScriptRoot '../dist'
 }
@@ -157,7 +158,7 @@ $releaseStaging = [System.IO.Path]::GetFullPath((Join-Path $parent ('.vaultee-si
 [System.IO.Directory]::CreateDirectory($releaseStaging) | Out-Null
 
 try {
-    dotnet publish $project -c Release -r $Runtime --self-contained false "-p:VaulteeTargetFramework=$TargetFramework" -p:PublishSingleFile=true -p:CopyOutputSymbolsToPublishDirectory=false -p:DebugType=none -o $releaseStaging
+    dotnet publish $project -c Release -r $Runtime --self-contained false --artifacts-path $artifacts "-p:VaulteeTargetFramework=$TargetFramework" -p:PublishSingleFile=true -p:CopyOutputSymbolsToPublishDirectory=false -p:DebugType=none -o $releaseStaging
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 
     $entries = @(Get-ChildItem -LiteralPath $releaseStaging -Force)

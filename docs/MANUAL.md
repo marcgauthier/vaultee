@@ -11,6 +11,8 @@ Vaultee is a standalone Windows password and secure-note vault with builds for .
 - Install the Desktop Runtime that matches your Vaultee build from [DOWNLOAD.md](DOWNLOAD.md). [Download .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) · [Download .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A usable encryption and signing certificate in your Windows current-user certificate store (for example, an Entrust or other supported smart card/reader)
 
+Run the downloaded executable directly or use `/install` from a regular terminal under your own Windows account. Vaultee supports both launch methods and `/uninstall` with standard-user privileges. Installation writes to your profile and current-user registry. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
+
 ### Command-Line Options
 Run `Vaultee.exe` with any of the following optional arguments:
 
@@ -69,8 +71,10 @@ Once unlocked, the main Vaultee window displays:
 Vaultee automatically locks, cancels active secret operations, closes secret and owned dialogs, clears cached PINs and owned clipboard data, and hides to the system tray when:
 - You choose **File → Lock**.
 - The configured **inactivity timeout** expires (default **5 minutes** without keyboard/mouse input inside Vaultee).
-- A present **smart card is removed** from its reader, an occupied reader is unplugged, or the Windows Smart Card service stops while a card is present.
+- Windows reports that a present **smart card was removed** or that an occupied reader was unplugged. Loss of reader monitoring also locks a session using card-backed or unidentified keys.
 - Windows locks, disconnects, logs off, or suspends.
+
+To unlock a card-backed vault again, reconnect the reader, insert the card, and choose **Unlock vault**. If monitoring remains unavailable, confirm that the Windows Smart Card service is running. Vaultee retries monitoring in the background and requires an explicit unlock after monitoring recovers. Keys that Vaultee verifies as software or TPM keys can be used without a reader. If the vault locks during first-run setup, reopen Vaultee to continue.
 
 ### Password Renewal Tray Alert
 When the vault unlocks (and periodically every 6 hours while running unlocked), Vaultee checks password ages from local metadata. If any passwords are past or approaching your configured change limit (default **30 days**):
@@ -106,6 +110,7 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
 ### Recovery sheet…
 Displays your vault's current **12-word recovery phrase** together with a scannable **QR code**.
 - **Actions**: **Print…** prints a paper recovery sheet (black on white); **Close** closes the dialog and clears secret controls.
+- If Vaultee locks while the Windows print dialog is open, unlock and reopen the recovery sheet to print. The old confirmation cannot submit a print job.
 - **Note**: The recovery phrase protects the vault master key; opening individual records still requires each record's smart-card/recovery key and 6-digit record PIN.
 
 ### Password age report…

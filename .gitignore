@@ -36,3 +36,5 @@ metadata.json
 !/build/Vaultee-net10-win-x64.exe
 !/build/Vaultee-net10-win-arm64.exe
 /TODO.md
+/AGENTS.md
+/build.bat

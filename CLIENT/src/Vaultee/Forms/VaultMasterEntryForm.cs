@@ -11,6 +11,9 @@ namespace Vaultee.Forms;
 // to the caller, which owns and clears it.
 public sealed class VaultMasterEntryForm : SecretForm
 {
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<string>? ErrorHandler { get; set; }
+
     private readonly SecretTextBox _txtPhrase = new()
     {
         Dock = DockStyle.Fill,
@@ -70,6 +73,14 @@ public sealed class VaultMasterEntryForm : SecretForm
         FormAppearance.Heading(this, authorizeRecovery ? "Authorize vault recovery" : "Restore your vault", "Enter your recovery phrase to continue.");
     }
 
+    private void NotifyError(string message)
+    {
+        if (ErrorHandler is null)
+            MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        else
+            ErrorHandler(message);
+    }
+
     private void OnOk(object? sender, EventArgs e)
     {
         DialogLifetime.ThrowIfCancellationRequested();
@@ -80,7 +91,7 @@ public sealed class VaultMasterEntryForm : SecretForm
         }
         catch (VaultFormatException ex)
         {
-            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            NotifyError(ex.Message);
             return;
         }
         try
