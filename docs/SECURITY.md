@@ -50,7 +50,9 @@ The master participates in encryption and decryption during normal use, even tho
 
 ## Record PINs and the smart-card PIN
 
-Every password or note can have its own six-digit record PIN. A cached PIN authorizes only the vault, record and encrypted seal that supplied it. Renewal and phrase rotation use that same scope. Disabling caching requires a separate prompt for each record. Session locking clears cached PINs.
+Every password or note can have its own six-digit record PIN. Creation, confirmation and access prompts accept typed ASCII digits into masked, page-locked buffers. Clipboard, window-text and accessibility value interfaces cannot read or write the digits. Vaultee clears its input buffers on acceptance, cancellation, session lock and disposal. Input and capture protections remain subject to the security of the running Windows session.
+
+A cached PIN authorizes only the vault, record and encrypted seal that supplied it. Renewal and phrase rotation use that same scope. The cache uses Windows same-process memory encryption in page-locked buffers and decrypts only temporary, page-locked copies for verification. A background timer erases expired entries independently of the UI. Session locking clears the cache synchronously and rejects insertions from the former session. If cache protection or unprotection fails, Vaultee requires normal PIN verification on the next attempt that needs the entry. Set the cache duration to zero to prompt for each record.
 
 The record PIN is separate from the smart card's own PIN. Windows or the card provider manages the card PIN prompt; Vaultee manages the record PIN.
 
@@ -103,7 +105,7 @@ These protections do not make a compromised Windows session or computer safe. Ot
 
 Protect the Windows account, cards, recovery private keys, recovery phrase, and backups. Keep recovery material separately from the computer and verify recovery with a disposable test vault before relying on it.
 
-Credential, PIN, generator and recovery-phrase text boxes suppress native copy, cut and context menus. The explicit copy actions publish through Vaultee's clipboard owner with Windows history and cloud exclusions.
+Credential, generator and recovery-phrase text boxes suppress native copy, cut and context menus. The explicit copy actions publish through Vaultee's clipboard owner with Windows history and cloud exclusions.
 
 Implementation and format details are in [MANUAL.md](MANUAL.md#9-local-vault--encrypted-transfer-formats-technical-reference); source references are in [CONTROLS.md](CONTROLS.md). See the [test coverage guide](../CLIENT/tests/README.md) for automated checks, actual test results, and remaining real-card, Windows-profile, and physical-storage validation. A documented security mechanism is not a claim that every deployment or recovery scenario has been certified.
 

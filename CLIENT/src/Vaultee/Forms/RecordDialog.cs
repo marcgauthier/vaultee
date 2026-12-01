@@ -263,12 +263,11 @@ public sealed class RecordDialog : SecretForm
             return true;
         }
         using var pinDlg = new PinDialog(PinDialogMode.Create, _txtName.Text.Trim());
-        if (pinDlg.ShowDialog(this) != DialogResult.OK || pinDlg.Result is null)
+        if (pinDlg.ShowDialog(this) != DialogResult.OK || pinDlg.TakeResult() is not { } pin)
         {
             return false;
         }
-        result.PinUtf8 = pinDlg.Result;
-        pinDlg.Result = null;
+        result.PinUtf8 = pin;
         return true;
     }
 

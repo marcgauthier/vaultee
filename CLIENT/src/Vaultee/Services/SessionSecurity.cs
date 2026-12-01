@@ -13,6 +13,8 @@ internal static class SessionSecurity
     private static CancellationTokenSource? _unlockAttempt;
     private static SynchronizationContext? _ui;
     public static event EventHandler? Locked;
+    // Only synchronous, thread-safe cleanup may subscribe. The session gate is held.
+    internal static event Action? ClearingSecrets;
     internal static event EventHandler? Unlocked;
     public static void Initialize()
     {
@@ -29,9 +31,13 @@ internal static class SessionSecurity
             or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
             Lock();
     }
-    public static Vaultee.Core.Crypto.SecretActionContext BeginOperation(Action<Action>? authorizePublication = null)
+    public static Vaultee.Core.Crypto.SecretActionContext BeginOperation(Action<Action>? authorizePublication = null) =>
+        BeginOperation(out _, authorizePublication);
+
+    internal static Vaultee.Core.Crypto.SecretActionContext BeginOperation(out CancellationToken session, Action<Action>? authorizePublication = null)
     {
         var token = OperationToken;
+        session = token;
         return new(token, publication =>
         {
             lock (Gate)
@@ -43,6 +49,17 @@ internal static class SessionSecurity
                     authorizePublication(publication);
             }
         });
+    }
+
+    internal static bool TryRunWhileCurrent(CancellationToken session, Action action)
+    {
+        lock (Gate)
+        {
+            if (_locked || session != _lifetime.Token)
+                return false;
+            action();
+            return true;
+        }
     }
     public static CancellationToken OperationToken
     {
@@ -72,6 +89,7 @@ internal static class SessionSecurity
             if (_locked)
                 return;
             _locked = true;
+            ClearingSecrets?.Invoke();
             _lifetime.Cancel();
         }
         _ui?.Post(_ => Locked?.Invoke(null, EventArgs.Empty), null);

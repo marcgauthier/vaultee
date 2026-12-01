@@ -33,6 +33,8 @@ public static class PinTests
         TestRunner.Add("pin/tamper-with-pin-stays-pin-error", TamperWithPinStaysPinError);
         TestRunner.Add("pin/malformed-pin-seal-throws", MalformedPinSealThrows);
         TestRunner.Add("pin/cache-roundtrip", CacheRoundTrip);
+        TestRunner.Add("pin/cache-timer-erases-without-lookup", CacheTimerErases);
+        TestRunner.Add("pin/cache-protection-failures-and-duration-change", CacheProtectionFailures);
         TestRunner.Add("pin/cache-expiry", CacheExpiry);
         TestRunner.Add("pin/cache-disabled-when-zero", CacheDisabledWhenZero);
         TestRunner.Add("pin/cache-cap-evicts-oldest", CacheCapEvictsOldest);
@@ -721,7 +723,7 @@ public static class PinTests
 
     private static void CacheRoundTrip()
     {
-        using var cache = new PinCache();
+        using var cache = OperatingSystem.IsWindows() ? new PinCache() : TestCache();
         using SecretBuffer pin = Pin("123456");
         cache.Add(pin);
         Assert.Equal(1, cache.Count);
@@ -743,20 +745,21 @@ public static class PinTests
 
     private static void CacheExpiry()
     {
-        DateTimeOffset now = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        using var cache = new PinCache(() => now);
+        var clock = new CacheClock();
+        using var cache = TestCache(clock);
         using SecretBuffer pin = Pin("123456");
         cache.Add(pin);
-        now += TimeSpan.FromMinutes(9).Add(TimeSpan.FromSeconds(59));
+        clock.Advance(TimeSpan.FromMinutes(9).Add(TimeSpan.FromSeconds(59)));
         Assert.Equal(1, cache.Count, "PIN expired early.");
-        now += TimeSpan.FromSeconds(1);
+        clock.Advance(TimeSpan.FromSeconds(1));
         Assert.Equal(0, cache.Count, "PIN outlived its TTL.");
         Assert.Equal(0, cache.Snapshot().Count);
     }
 
     private static void CacheDisabledWhenZero()
     {
-        using var cache = new PinCache { TimeToLive = TimeSpan.Zero };
+        using var cache = TestCache();
+        cache.TimeToLive = TimeSpan.Zero;
         using SecretBuffer pin = Pin("123456");
         cache.Add(pin);
         Assert.Equal(0, cache.Count, "TTL 0 cached a PIN.");
@@ -764,7 +767,7 @@ public static class PinTests
 
     private static void CacheCapEvictsOldest()
     {
-        using var cache = new PinCache();
+        using var cache = TestCache();
         for (int i = 0; i <= PinCache.MaxEntries; i++)
         {
             using SecretBuffer entry = Pin(i.ToString("D6"));
@@ -796,20 +799,20 @@ public static class PinTests
 
     private static void CacheDedupeKeepsEarlierExpiry()
     {
-        DateTimeOffset now = new(2026, 6, 1, 12, 0, 0, TimeSpan.Zero);
-        using var cache = new PinCache(() => now);
+        var clock = new CacheClock();
+        using var cache = TestCache(clock);
         using SecretBuffer pin = Pin("123456");
         cache.Add(pin);
-        now += TimeSpan.FromMinutes(9);
+        clock.Advance(TimeSpan.FromMinutes(9));
         cache.Add(pin);
         Assert.Equal(1, cache.Count, "Duplicate PIN stored twice.");
-        now += TimeSpan.FromMinutes(2);
+        clock.Advance(TimeSpan.FromMinutes(2));
         Assert.Equal(0, cache.Count, "Duplicate PIN extended the TTL.");
     }
 
     private static void CacheClearAndMruOrder()
     {
-        using var cache = new PinCache();
+        using var cache = TestCache();
         using SecretBuffer first = Pin("111111");
         using SecretBuffer second = Pin("222222");
         using SecretBuffer third = Pin("333333");
@@ -837,10 +840,115 @@ public static class PinTests
 
     private static void CacheRejectsMalformed()
     {
-        using var cache = new PinCache();
+        using var cache = TestCache();
         using SecretBuffer bad = SecretBuffer.FromText("12345");
         Assert.Throws<VaultFormatException>(() => cache.Add(bad));
         Assert.Equal(0, cache.Count);
+    }
+
+    private static void CacheTimerErases()
+    {
+        var clock = new CacheClock();
+        var owned = new List<SecretBuffer>();
+        using var cache = new PinCache(clock, block => { owned.Add(block); return TestTransform(block); }, TestTransform);
+        cache.TimeToLive = TimeSpan.FromSeconds(10);
+        using var pin = Pin("123456");
+        cache.Add(pin, "first-record");
+        clock.Advance(TimeSpan.FromSeconds(4));
+        cache.Add(pin, "second-record");
+        Assert.False(owned[0].Span[..pin.Length].SequenceEqual(pin.Span), "The cache kept the raw PIN.");
+
+        clock.Advance(TimeSpan.FromSeconds(6));
+        Assert.True(owned[0].IsClosed, "The first deadline did not release its buffer without a lookup.");
+        Assert.False(owned[1].IsClosed, "The later entry expired too soon.");
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.True(owned[1].IsClosed, "The timer did not rearm for the later entry.");
+    }
+
+    private static void CacheProtectionFailures()
+    {
+        var clock = new CacheClock();
+        bool protect = false, unprotect = false;
+        SecretBuffer? stored = null, scratch = null;
+        using var cache = new PinCache(clock,
+            block => { stored = block; return protect && TestTransform(block); },
+            block => { scratch = block; return unprotect && TestTransform(block); });
+        using var pin = Pin("123456");
+
+        cache.Add(pin, "seal");
+        Assert.True(stored!.IsClosed, "Protect failure retained a buffer.");
+        Assert.Equal(0, cache.Count);
+        protect = true;
+        cache.Add(pin, "seal");
+        Assert.Equal(0, cache.Snapshot("another-seal").Count);
+        Assert.True(scratch is null, "A lookup decrypted an out-of-scope PIN.");
+        Assert.Equal(0, cache.Snapshot("seal").Count);
+        Assert.True(stored!.IsClosed && scratch!.IsClosed, "Unprotect failure retained a buffer.");
+
+        unprotect = true;
+        cache.Add(pin, "seal");
+        cache.TimeToLive = TimeSpan.FromSeconds(1);
+        Assert.True(stored!.IsClosed, "Duration change did not remove the previous entry.");
+        cache.Add(pin, "seal");
+        cache.TimeToLive = TimeSpan.Zero;
+        Assert.True(stored!.IsClosed, "Disabling the cache retained the previous entry.");
+        Assert.Equal(0, cache.Count);
+    }
+
+    private static PinCache TestCache(TimeProvider? clock = null) =>
+        new(clock ?? TimeProvider.System, TestTransform, TestTransform);
+
+    // Reversible test transform for exercising ownership and scheduling in the Core runner.
+    private static bool TestTransform(SecretBuffer block)
+    {
+        foreach (ref byte value in block.Span)
+            value ^= 0xA5;
+        return true;
+    }
+
+    private sealed class CacheClock : TimeProvider
+    {
+        private long _now;
+        private ClockTimer? _timer;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override long GetTimestamp() => _now;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            _timer = new ClockTimer(this, callback, state);
+            _timer.Change(dueTime, period);
+            return _timer;
+        }
+
+        public void Advance(TimeSpan interval)
+        {
+            _now += interval.Ticks;
+            _timer?.RunIfDue();
+        }
+
+        private sealed class ClockTimer(CacheClock clock, TimerCallback callback, object? state) : ITimer
+        {
+            private long? _deadline;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Assert.Equal(Timeout.InfiniteTimeSpan, period);
+                _deadline = dueTime == Timeout.InfiniteTimeSpan ? null : clock._now + dueTime.Ticks;
+                return true;
+            }
+
+            public void RunIfDue()
+            {
+                if (_deadline is { } deadline && deadline <= clock._now)
+                {
+                    _deadline = null;
+                    callback(state);
+                }
+            }
+
+            public void Dispose() => _deadline = null;
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
     }
 
     private static void SettingsDefaultAndClamp()

@@ -51,10 +51,14 @@ public sealed class AppController : IDisposable
         Settings = AppSettings.Load(Path.Combine(directory, "local-settings.json"));
         Store = new LocalVaultStore(Path.Combine(directory, "vault.vlt"), protector);
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
-        SessionSecurity.Locked += OnLocked;
+        SessionSecurity.ClearingSecrets += pins.Clear;
     }
 
-    public void SaveSettings() => Settings.Save(Path.Combine(AppDirectory, "local-settings.json"));
+    public void SaveSettings()
+    {
+        ApplyPinCacheLifetime();
+        Settings.Save(Path.Combine(AppDirectory, "local-settings.json"));
+    }
     public void ReloadCertificates()
     {
         var certificates = AvailableCertificates();
@@ -240,7 +244,9 @@ public sealed class AppController : IDisposable
             CheckPublicationCertificates(PublicationCertificates(false));
     }
 
-    private SecretActionContext BeginCertificateWrite(bool signingOnly = false)
+    private SecretActionContext BeginCertificateWrite(bool signingOnly = false) => BeginCertificateWrite(out _, signingOnly);
+
+    private SecretActionContext BeginCertificateWrite(out CancellationToken session, bool signingOnly = false)
     {
         (string Role, string? Thumbprint)[] certificates;
         long selectionRevision;
@@ -251,7 +257,7 @@ public sealed class AppController : IDisposable
             CheckPublicationCertificates(certificates);
         }
 
-        return SessionSecurity.BeginOperation(commit =>
+        return SessionSecurity.BeginOperation(out session, commit =>
         {
             lock (revocationGate)
             {
@@ -317,56 +323,55 @@ public sealed class AppController : IDisposable
 
     public SecretRecord OpenRecord(string id, SecretOperationLease.Lease lease)
     {
-        using var operation = SessionSecurity.BeginOperation();
+        using var operation = SessionSecurity.BeginOperation(out var session);
         var v = Store.Load();
         var f = v.Records.Single(r => r.RecordId == id);
         using var master = Store.Master(v);
         ApplyPinCacheLifetime();
-        return OpenAuthorizedRecord(v, f, master, lease, cacheTypedPin: true);
+        return OpenAuthorizedRecord(v, f, master, lease, session);
     }
 
     private SecretRecord OpenAuthorizedRecord(LocalVaultSnapshot vault, CredentialFile record, SecretBuffer master,
-        SecretOperationLease.Lease lease, bool cacheTypedPin)
+        SecretOperationLease.Lease lease, CancellationToken cacheSession = default)
     {
         string vaultId = vault.Identity.VaultId;
         PinLockout.RequireNotLocked(vaultId, record.RecordId);
         string scope = PinScope(vaultId, record);
-        var cached = pins.Snapshot(scope);
         SecretRecord opened;
         try
         {
+            var cached = pins.Snapshot(scope);
             try
             {
                 opened = OpenFromSnapshot(vault, record, master, lease, cached);
             }
+            finally
+            {
+                foreach (var pin in cached)
+                    pin.Dispose();
+            }
+        }
+        catch (VaultPinException)
+        {
+            SecretActionContext.Check();
+            using var typed = PinPrompt?.Invoke(record.Metadata.Name) ?? throw new OperationCanceledException();
+            PinLockout.RequireNotLocked(vaultId, record.RecordId);
+            try
+            {
+                opened = OpenFromSnapshot(vault, record, master, lease, [typed]);
+            }
             catch (VaultPinException)
             {
-                using var typed = PinPrompt?.Invoke(record.Metadata.Name) ?? throw new OperationCanceledException();
-                PinLockout.RequireNotLocked(vaultId, record.RecordId);
-                try
-                {
-                    opened = OpenFromSnapshot(vault, record, master, lease, [typed]);
-                }
-                catch (VaultPinException)
-                {
-                    PinLockout.RecordFailure(vaultId, record.RecordId);
-                    throw;
-                }
-                return CompleteRecordOpen(opened, () =>
-                {
-                    PinLockout.RecordSuccess(vaultId, record.RecordId);
-                    if (cacheTypedPin)
-                        pins.Add(typed, scope);
-                });
+                PinLockout.RecordFailure(vaultId, record.RecordId);
+                throw;
             }
-
-            return CompleteRecordOpen(opened, () => PinLockout.RecordSuccess(vaultId, record.RecordId));
+            return CompleteRecordOpen(opened, () =>
+            {
+                PinLockout.RecordSuccess(vaultId, record.RecordId);
+                SessionSecurity.TryRunWhileCurrent(cacheSession, () => pins.Add(typed, scope));
+            });
         }
-        finally
-        {
-            foreach (var pin in cached)
-                pin.Dispose();
-        }
+        return CompleteRecordOpen(opened, () => PinLockout.RecordSuccess(vaultId, record.RecordId));
     }
 
     internal static SecretRecord CompleteRecordOpen(SecretRecord opened, Action finish)
@@ -449,7 +454,7 @@ public sealed class AppController : IDisposable
     {
         try
         {
-            using var operation = BeginCertificateWrite();
+            using var operation = BeginCertificateWrite(out var session);
             string? pinScope = null;
             Store.Update(v =>
             {
@@ -509,7 +514,7 @@ public sealed class AppController : IDisposable
             });
             ApplyPinCacheLifetime();
             SecretActionContext.Check();
-            pins.Add(input.PinUtf8, pinScope!);
+            SessionSecurity.TryRunWhileCurrent(session, () => pins.Add(input.PinUtf8, pinScope!));
         }
         finally
         {
@@ -652,7 +657,7 @@ public sealed class AppController : IDisposable
             foreach (var f in candidate.Records)
             {
                 SecretActionContext.Check();
-                using var record = OpenAuthorizedRecord(candidate, f, current, lease, cacheTypedPin: false);
+                using var record = OpenAuthorizedRecord(candidate, f, current, lease);
                 var input = new SecretInput
                 {
                     RecordId = record.RecordId,
@@ -695,23 +700,13 @@ public sealed class AppController : IDisposable
         });
     }
 
-    private void ApplyPinCacheLifetime()
-    {
-        var lifetime = TimeSpan.FromMinutes(Settings.EffectivePinCacheMinutes());
-        if (pins.TimeToLive != lifetime)
-            pins.Clear();
-        pins.TimeToLive = lifetime;
-    }
-
-    private void OnLocked(object? sender, EventArgs e)
-    {
-        pins.Clear();
-    }
+    private void ApplyPinCacheLifetime() =>
+        pins.TimeToLive = TimeSpan.FromMinutes(Settings.EffectivePinCacheMinutes());
 
     public void Dispose()
     {
         disposed = true;
-        SessionSecurity.Locked -= OnLocked;
+        SessionSecurity.ClearingSecrets -= pins.Clear;
         lock (revocationGate)
         {
             revocationGeneration++;

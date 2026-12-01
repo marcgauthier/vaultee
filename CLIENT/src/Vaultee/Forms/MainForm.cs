@@ -91,11 +91,7 @@ public sealed class MainForm : Form
         controller.PinPrompt = name =>
         {
             using var dlg = new PinDialog(PinDialogMode.Access, name);
-            if (dlg.ShowDialog(this) != DialogResult.OK)
-                return null;
-            var result = dlg.Result;
-            dlg.Result = null;
-            return result;
+            return dlg.ShowDialog(this) == DialogResult.OK ? dlg.TakeResult() : null;
         };
         var menu = new MenuStrip();
         var file = new ToolStripMenuItem("File");

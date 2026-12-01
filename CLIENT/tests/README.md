@@ -10,8 +10,8 @@ The tests use the existing dependency-free runners; no NuGet test framework or e
 | Password add/view/edit/delete, persistence, version increments and secret-input cleanup | Windows workflow CRUD and invalid-save cases; UI main-menu creation and edit/cancel cases |
 | Secure-note title/content privacy, edit/delete, record-type preservation and resealing | Windows secure-note workflow and UI cases |
 | Search by name/URL/username, case-insensitivity, empty results and alphabetical list order | UI search case |
-| PIN validation, wrong/cancelled PINs, cache TTL, disabling caching, clear-on-import and session cancellation | Core PIN tests, Windows workflow and session tests |
-| Password generator options, requested length and Use behavior | Core generator tests and UI generator case |
+| PIN validation, wrong/cancelled PINs, active cache expiry and encryption, disabling caching, clear-on-import and session cancellation | Core PIN tests, Windows workflow and session tests |
+| Typed-only PIN creation and access, mismatch handling, protected accessibility values, clipboard rejection and lock cancellation | Interactive Windows PIN workflow tests | requested length and Use behavior | Core generator tests and UI generator case |
 | Recovery phrase encoding, entry, QR/recovery sheet and empty/nonempty vault rotation | Core mnemonic/QR tests, UI phrase case, workflow rotation cases |
 | Certificate renewal, adding recovery to existing records, unchanged timestamps/versions and interrupted whole-vault renewal | Windows renewal/recovery workflow cases |
 | Missing/lost primary key with and without an existing recovery wrap | Windows workflow recovery cases using synthetic private keys |

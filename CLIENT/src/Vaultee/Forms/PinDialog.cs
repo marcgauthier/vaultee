@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Windows.Forms;
 using Vaultee.Core.Crypto;
 using Vaultee.Services;
@@ -14,28 +12,24 @@ public enum PinDialogMode
     Access,
 }
 
-// 6-digit record-PIN entry (not the smart-card PIN). Holds only the
-// typed PIN; text is cleared from app-owned controls on close. The
-// result transfers to the caller, which owns and clears it.
+// Typed record PINs stay in locked buffers. The caller owns the accepted result.
 public sealed class PinDialog : SecretForm
 {
-    private readonly PinDialogMode _mode;
-    private readonly SecretTextBox _txtPin = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
-    private readonly SecretTextBox _txtConfirm = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
+    private readonly CancellationToken _lifetime = SessionSecurity.OperationToken;
+    private readonly SecurePinField _pin;
+    private readonly SecurePinField? _confirm;
     private readonly Label _lblInfo = new() { AutoSize = true, MaximumSize = new System.Drawing.Size(360, 0) };
+    private readonly Label _error = new() { Name = "PinError", AutoSize = true, Visible = false, AccessibleRole = AccessibleRole.Alert };
+    private SecretBuffer? _result;
 
-    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
-    public SecretBuffer? Result
-    {
-        get; set;
-    }
+    internal override CancellationToken DialogLifetime => _lifetime;
 
     public PinDialog(PinDialogMode mode, string recordName)
     {
         FormAppearance.Initialize(this);
-        _mode = mode;
-        _txtPin.AccessibleName = "Record PIN";
-        _txtConfirm.AccessibleName = "Confirm record PIN";
+        _pin = new SecurePinField(_lifetime) { Dock = DockStyle.Fill, AccessibleName = "Record PIN" };
+        if (mode == PinDialogMode.Create)
+            _confirm = new SecurePinField(_lifetime) { Dock = DockStyle.Fill, AccessibleName = "Confirm record PIN" };
         _ = Handle; // Capture exclusion must succeed before populating secret controls.
         string name = recordName.Length <= 48 ? recordName : recordName[..48] + "…";
         Text = mode == PinDialogMode.Create ? "Set record PIN" : "Record PIN required";
@@ -52,10 +46,10 @@ public sealed class PinDialog : SecretForm
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        AddRow(grid, "Record PIN:", _txtPin);
-        if (mode == PinDialogMode.Create)
+        AddRow(grid, "Record PIN:", _pin);
+        if (_confirm is not null)
         {
-            AddRow(grid, "Confirm PIN:", _txtConfirm);
+            AddRow(grid, "Confirm PIN:", _confirm);
             _lblInfo.Text = $"Choose a 6-digit PIN for '{name}'. It will be asked before this record opens. " +
                 "A forgotten PIN cannot be recovered — the record becomes unopenable.";
         }
@@ -63,9 +57,6 @@ public sealed class PinDialog : SecretForm
         {
             _lblInfo.Text = $"Enter the 6-digit PIN for '{name}'.";
         }
-        _txtPin.KeyPress += DigitsOnly;
-        _txtConfirm.KeyPress += DigitsOnly;
-
         var bottom = FormAppearance.Actions();
         var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
         var btnOk = new Button { Text = "OK", Width = 90 };
@@ -76,6 +67,10 @@ public sealed class PinDialog : SecretForm
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(_lblInfo, 0, grid.RowCount);
         grid.SetColumnSpan(_lblInfo, 2);
+        grid.RowCount++;
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(_error, 0, grid.RowCount);
+        grid.SetColumnSpan(_error, 2);
         grid.RowCount++;
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(bottom, 0, grid.RowCount);
@@ -92,70 +87,81 @@ public sealed class PinDialog : SecretForm
         grid.Controls.Add(control, 1, row);
     }
 
-    private static void DigitsOnly(object? sender, KeyPressEventArgs e)
-    {
-        if (!char.IsControl(e.KeyChar) && (e.KeyChar < '0' || e.KeyChar > '9'))
-        {
-            e.Handled = true;
-        }
-    }
-
     private void OnOk(object? sender, EventArgs e)
     {
-        SessionSecurity.RequireUnlocked();
-        byte[] utf8 = Encoding.UTF8.GetBytes(_txtPin.Text);
-        try
+        if (_lifetime.IsCancellationRequested)
         {
-            RecordPin.ValidatePin(utf8);
-        }
-        catch (VaultFormatException)
-        {
-            CryptographicOperations.ZeroMemory(utf8);
-            MessageBox.Show(this, "The record PIN must be exactly 6 digits.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            AbortSecret();
             return;
         }
-        finally
+        if (!_pin.IsComplete)
         {
-            CryptographicOperations.ZeroMemory(utf8);
-        }
-        if (_mode == PinDialogMode.Create && !string.Equals(_txtPin.Text, _txtConfirm.Text, StringComparison.Ordinal))
-        {
-            MessageBox.Show(this, "The two PINs do not match.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            ShowError("The record PIN must be exactly 6 digits.", _pin);
             return;
         }
-        try
+        if (_confirm is not null && !_pin.Matches(_confirm))
         {
-            Result = SecretBuffer.FromText(_txtPin.Text);
+            _confirm.Clear();
+            ShowError("The two PINs do not match.", _confirm);
+            return;
         }
-        catch
-        {
-            Result = null;
-            throw;
-        }
+        _result = _pin.TakePin();
+        _confirm?.Clear();
         DialogResult = DialogResult.OK;
         Close();
     }
 
+    private void ShowError(string message, SecurePinField field)
+    {
+        _error.Text = message;
+        _error.Visible = true;
+        field.Focus();
+        AccessibilityNotifyClients(AccessibleEvents.SystemAlert, -1);
+    }
+
+    internal SecretBuffer? TakeResult()
+    {
+        SecretBuffer? result = null;
+        if (DialogResult == DialogResult.OK && SessionSecurity.TryRunWhileCurrent(_lifetime, () =>
+            {
+                result = _result;
+                _result = null;
+            }))
+            return result;
+        ClearSecretControls();
+        return null;
+    }
+
+    private void ClearFields()
+    {
+        _pin.Clear();
+        _confirm?.Clear();
+    }
+
     protected override void ClearSecretControls()
     {
-        _txtPin.Text = "";
-        _txtConfirm.Text = "";
-        if (Result is not null)
-        {
-            Result.Dispose();
-            Result = null;
-        }
+        ClearFields();
+        _result?.Dispose();
+        _result = null;
     }
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
-        if (DialogResult != DialogResult.OK)
-        {
-            Result?.Dispose();
-            Result = null;
-        }
-        _txtPin.Text = "";
-        _txtConfirm.Text = "";
+        if (DialogResult == DialogResult.OK && !_lifetime.IsCancellationRequested)
+            ClearFields();
+        else
+            ClearSecretControls();
         base.OnFormClosed(e);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            ClearSecretControls();
+            _pin.Dispose();
+            _confirm?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

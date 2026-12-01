@@ -31,14 +31,20 @@ Test execution, code verification, compliance certification, and security auditi
 - [x] Enforce six-digit record PIN validation and bind each record's seal to its PIN.
   Source: [RecordPin.cs:38](../CLIENT/src/Vaultee.Core/Crypto/RecordPin.cs:38), [RecordCrypto.cs:43](../CLIENT/src/Vaultee.Core/Crypto/RecordCrypto.cs:43).
 
-- [x] Cache record PINs only in page-locked memory for the configured 0–120 minute TTL and clear on lock, import, revocation, renewal, TTL change, or disposal.
-  Source: [PinCache.cs:10](../CLIENT/src/Vaultee.Core/Crypto/PinCache.cs:10), [AppController.cs:698](../CLIENT/src/Vaultee/Services/AppController.cs:698).
+- [x] Encrypt cached record PINs in page-locked memory and erase expired entries on a background timer.
+  Source: [PinCache.cs:62](../CLIENT/src/Vaultee.Core/Crypto/PinCache.cs:62), [PinCache.cs:198](../CLIENT/src/Vaultee.Core/Crypto/PinCache.cs:198), [PinCache.cs:243](../CLIENT/src/Vaultee.Core/Crypto/PinCache.cs:243).
+
+- [x] Clear cached PINs on session lock, import, revocation, renewal, duration change or disposal. Reject insertions from a former session.
+  Source: [PinCache.cs:31](../CLIENT/src/Vaultee.Core/Crypto/PinCache.cs:31), [AppController.cs:54](../CLIENT/src/Vaultee/Services/AppController.cs:54), [SessionSecurity.cs:54](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:54).
+
+- [x] Accept typed record PIN digits into masked, page-locked fields. Block clipboard operations and erase input on exit or lock.
+  Source: [SecurePinField.cs:104](../CLIENT/src/Vaultee/Forms/SecurePinField.cs:104), [SecurePinField.cs:190](../CLIENT/src/Vaultee/Forms/SecurePinField.cs:190), [PinDialog.cs:141](../CLIENT/src/Vaultee/Forms/PinDialog.cs:141).
 
 - [x] Scope cached PINs to their vault, record and encrypted seal during normal opens, renewal and rotation.
-  Source: [AppController.cs:328](../CLIENT/src/Vaultee/Services/AppController.cs:328), [AppController.cs:388](../CLIENT/src/Vaultee/Services/AppController.cs:388), [AppController.cs:633](../CLIENT/src/Vaultee/Services/AppController.cs:633).
+  Source: [AppController.cs:334](../CLIENT/src/Vaultee/Services/AppController.cs:334), [AppController.cs:393](../CLIENT/src/Vaultee/Services/AppController.cs:393), [AppController.cs:638](../CLIENT/src/Vaultee/Services/AppController.cs:638).
 
 - [x] Enforce a persistent DPAPI-protected per-record PIN retry limit and escalating cooldown lockout (5 failures -> 1m/5m/15m/1h/24h), failing closed on state corruption or clock rollback.
-  Source: [PinLockoutStore.cs:101](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:101), [PinLockoutStore.cs:139](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:139), [AppController.cs:318](../CLIENT/src/Vaultee/Services/AppController.cs:318), [MainForm.cs:590](../CLIENT/src/Vaultee/Forms/MainForm.cs:590).
+  Source: [PinLockoutStore.cs:101](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:101), [PinLockoutStore.cs:139](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:139), [AppController.cs:324](../CLIENT/src/Vaultee/Services/AppController.cs:324), [MainForm.cs:586](../CLIENT/src/Vaultee/Forms/MainForm.cs:586).
 
 - [x] Block PIN verification when initialized retry state is missing.
   Source: [PinLockoutStore.cs:207](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:207).
@@ -46,51 +52,51 @@ Test execution, code verification, compliance certification, and security auditi
 ## 3. Certificates, signing trust, and key lifecycle
 
 - [x] Select encryption, signing, and optional recovery certificate roles explicitly and resolve record keys by recorded DER fingerprint.
-  Source: [CertificateSelector.cs:258](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:258), [CertificateSelector.cs:331](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:331), [AppController.cs:307](../CLIENT/src/Vaultee/Services/AppController.cs:307).
+  Source: [CertificateSelector.cs:258](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:258), [CertificateSelector.cs:331](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:331), [AppController.cs:313](../CLIENT/src/Vaultee/Services/AppController.cs:313).
 
 - [x] Sign and verify canonical record contents with RSA-PSS-SHA256 using enrolled and retired public keys.
   Source: [CredentialSigner.cs:25](../CLIENT/src/Vaultee.Core/Storage/CredentialSigner.cs:25), [CredentialSigner.cs:64](../CLIENT/src/Vaultee.Core/Storage/CredentialSigner.cs:64).
 
 - [x] Require proof from the current vault authority and the proposed signing key before signer replacement.
-  Source: [AppController.cs:594](../CLIENT/src/Vaultee/Services/AppController.cs:594).
+  Source: [AppController.cs:599](../CLIENT/src/Vaultee/Services/AppController.cs:599).
 
 - [x] Block writes, exports, and re-enrollment for locally revoked signing keys while pinning exact existing verified copies.
-  Source: [AppController.cs:578](../CLIENT/src/Vaultee/Services/AppController.cs:578).
+  Source: [AppController.cs:583](../CLIENT/src/Vaultee/Services/AppController.cs:583).
 
 - [x] Renew encryption certificates and rotate the recovery phrase as complete atomic transactions.
-  Source: [AppController.cs:633](../CLIENT/src/Vaultee/Services/AppController.cs:633).
+  Source: [AppController.cs:638](../CLIENT/src/Vaultee/Services/AppController.cs:638).
 
 - [x] Support optional recovery-key RSA-OAEP wrapping for record recovery when the primary key is unavailable.
-  Source: [AppController.cs:448](../CLIENT/src/Vaultee/Services/AppController.cs:448), [RecordCrypto.cs:193](../CLIENT/src/Vaultee.Core/Crypto/RecordCrypto.cs:193).
+  Source: [AppController.cs:453](../CLIENT/src/Vaultee/Services/AppController.cs:453), [RecordCrypto.cs:193](../CLIENT/src/Vaultee.Core/Crypto/RecordCrypto.cs:193).
 
 - [x] Inspect selected certificates for software-backed exportable private keys (CNG/CSP) and warn the user upon vault unlock that a software certificate instead of a hardware-backed PKI card is not recommended (soft warning rather than hard block).
-  Source: [CertificateSelector.cs:51](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:51), [AppController.cs:201](../CLIENT/src/Vaultee/Services/AppController.cs:201), [MainForm.cs:557](../CLIENT/src/Vaultee/Forms/MainForm.cs:557).
+  Source: [CertificateSelector.cs:51](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:51), [AppController.cs:205](../CLIENT/src/Vaultee/Services/AppController.cs:205), [MainForm.cs:553](../CLIENT/src/Vaultee/Forms/MainForm.cs:553).
 
 - [x] Check issuing-CA revocation in the background and recheck pending or confirmed results at publication.
-  Source: [CertificateSelector.cs:166](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:166), [AppController.cs:74](../CLIENT/src/Vaultee/Services/AppController.cs:74), [AppController.cs:243](../CLIENT/src/Vaultee/Services/AppController.cs:243), [MainForm.cs:609](../CLIENT/src/Vaultee/Forms/MainForm.cs:609), [MainForm.cs:655](../CLIENT/src/Vaultee/Forms/MainForm.cs:655).
+  Source: [CertificateSelector.cs:166](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:166), [AppController.cs:78](../CLIENT/src/Vaultee/Services/AppController.cs:78), [AppController.cs:249](../CLIENT/src/Vaultee/Services/AppController.cs:249), [MainForm.cs:605](../CLIENT/src/Vaultee/Forms/MainForm.cs:605), [MainForm.cs:651](../CLIENT/src/Vaultee/Forms/MainForm.cs:651).
 
 ## 4. Import, export, storage integrity, and disposal
 
 - [x] Verify portable archives with an independently selected public signing certificate and reject private-key bundles.
-  Source: [CertificateSelector.cs:21](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:21), [VaultImportDialogs.cs:28](../CLIENT/src/Vaultee/Forms/VaultImportDialogs.cs:28), [AppController.cs:554](../CLIENT/src/Vaultee/Services/AppController.cs:554).
+  Source: [CertificateSelector.cs:21](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:21), [VaultImportDialogs.cs:28](../CLIENT/src/Vaultee/Forms/VaultImportDialogs.cs:28), [AppController.cs:559](../CLIENT/src/Vaultee/Services/AppController.cs:559).
 
 - [x] Serialize file replacement with session locking and dispose decrypted records when bookkeeping fails.
-  Source: [LocalVaultStore.cs:284](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:284), [SessionSecurity.cs:32](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:32), [AppController.cs:372](../CLIENT/src/Vaultee/Services/AppController.cs:372).
+  Source: [LocalVaultStore.cs:284](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:284), [SessionSecurity.cs:37](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:37), [AppController.cs:377](../CLIENT/src/Vaultee/Services/AppController.cs:377).
 
 - [x] Preserve the configured recovery recipient and stop writes when its certificate is unavailable.
-  Source: [SettingsForm.cs:52](../CLIENT/src/Vaultee/Forms/SettingsForm.cs:52), [AppController.cs:148](../CLIENT/src/Vaultee/Services/AppController.cs:148).
+  Source: [SettingsForm.cs:52](../CLIENT/src/Vaultee/Forms/SettingsForm.cs:52), [AppController.cs:152](../CLIENT/src/Vaultee/Services/AppController.cs:152).
 
 - [x] Enforce supported RSA wrap sizes for both archive recipients before publication and during import.
   Source: [CertificateSelector.cs:266](../CLIENT/src/Vaultee.Core/Certificates/CertificateSelector.cs:266), [VaultTransfer.cs:19](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:19), [VaultTransfer.cs:187](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:187), [VaultTransfer.cs:196](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:196).
 
 - [x] Authorize the destination vault's trust change before importing a different identity or active signer.
-  Source: [LocalVaultStore.cs:302](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:302), [AppController.cs:618](../CLIENT/src/Vaultee/Services/AppController.cs:618).
+  Source: [LocalVaultStore.cs:302](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:302), [AppController.cs:623](../CLIENT/src/Vaultee/Services/AppController.cs:623).
 
 - [x] Encrypt and sign portable `.vaultee` archives with ordered GCM frames and a terminal frame, excluding device master, PINs, and private keys.
   Source: [VaultTransfer.cs:12](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:12), [VaultTransfer.cs:94](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:94).
 
 - [x] Verify the recovery phrase and require explicit confirmation before replacing a vault on import, creating a protected pre-import backup first.
-  Source: [MainForm.cs:666](../CLIENT/src/Vaultee/Forms/MainForm.cs:666), [LocalVaultStore.cs:302](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:302).
+  Source: [MainForm.cs:662](../CLIENT/src/Vaultee/Forms/MainForm.cs:662), [LocalVaultStore.cs:302](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:302).
 
 - [x] Validate bounded vault schemas, sizes, duplicates, and signatures, and publish updates via flushed same-volume temporary files and atomic replacement.
   Source: [LocalVaultStore.cs:120](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:120), [LocalVaultStore.cs:257](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:257).
@@ -103,34 +109,34 @@ Test execution, code verification, compliance certification, and security auditi
   Explanation: Local storage alone cannot prevent whole-file rollback if the system is already compromised—without an external server or privileged hardware monotonic counter, an attacker with write access to the user profile can replace both the vault file and any local counter with an earlier valid copy, so this item is left `[ ]`.
 
 - [ ] Perform physical media sanitization or cryptographic erasure beyond logical record deletion.
-  Source: [AppController.cs:520](../CLIENT/src/Vaultee/Services/AppController.cs:520).
+  Source: [AppController.cs:525](../CLIENT/src/Vaultee/Services/AppController.cs:525).
   Explanation: User-mode file overwriting cannot reliably sanitize physical blocks on modern SSDs (wear-leveling, NTFS journaling, Volume Shadow Copies). Full-disk encryption (BitLocker) + rotating the recovery phrase is the practical mitigation, so this item is best left `[ ]`.
 
 ## 5. Session locking, login, and secret exposure
 
 - [x] Keep existing vaults locked until the active signer proves possession or the user completes vault recovery.
-  Source: [Program.cs:57](../CLIENT/src/Vaultee/Program.cs:57), [MainForm.cs:535](../CLIENT/src/Vaultee/Forms/MainForm.cs:535), [AppController.cs:159](../CLIENT/src/Vaultee/Services/AppController.cs:159), [AppController.cs:177](../CLIENT/src/Vaultee/Services/AppController.cs:177).
+  Source: [Program.cs:57](../CLIENT/src/Vaultee/Program.cs:57), [MainForm.cs:531](../CLIENT/src/Vaultee/Forms/MainForm.cs:531), [AppController.cs:163](../CLIENT/src/Vaultee/Services/AppController.cs:163), [AppController.cs:181](../CLIENT/src/Vaultee/Services/AppController.cs:181).
 
 - [x] Invalidate active operations, close secret and owned dialogs, clear cached PINs and clipboard, and hide windows to the tray on Windows session lock, disconnect, logoff, or suspend.
-  Source: [SessionSecurity.cs:17](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:17), [SessionSecurity.cs:66](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:66), [MainForm.cs:449](../CLIENT/src/Vaultee/Forms/MainForm.cs:449).
+  Source: [SessionSecurity.cs:22](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:22), [SessionSecurity.cs:83](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:83), [MainForm.cs:445](../CLIENT/src/Vaultee/Forms/MainForm.cs:445).
 
 - [x] Lock automatically after configurable application inactivity (default 5 minutes, clamped 1–120 minutes) via an independent background timer.
   Source: [InactivityLock.cs:28](../CLIENT/src/Vaultee/Services/InactivityLock.cs:28), [AppSettings.cs:16](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:16).
 
 - [x] Hide to the system tray on window close or minimize without stopping the app, and toggle tray Hide/Show dynamically.
-  Source: [MainForm.cs:384](../CLIENT/src/Vaultee/Forms/MainForm.cs:384), [MainForm.cs:487](../CLIENT/src/Vaultee/Forms/MainForm.cs:487).
+  Source: [MainForm.cs:380](../CLIENT/src/Vaultee/Forms/MainForm.cs:380), [MainForm.cs:483](../CLIENT/src/Vaultee/Forms/MainForm.cs:483).
 
 - [x] Lock the vault automatically when a present smart card is removed, its reader is unplugged, or the PC/SC service stops while a card is present.
-  Source: [SmartCardMonitor.cs:60](../CLIENT/src/Vaultee/Services/SmartCardMonitor.cs:60), [SmartCardMonitor.cs:109](../CLIENT/src/Vaultee/Services/SmartCardMonitor.cs:109), [Program.cs:75](../CLIENT/src/Vaultee/Program.cs:75), [SessionSecurity.cs:66](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:66).
+  Source: [SmartCardMonitor.cs:60](../CLIENT/src/Vaultee/Services/SmartCardMonitor.cs:60), [SmartCardMonitor.cs:109](../CLIENT/src/Vaultee/Services/SmartCardMonitor.cs:109), [Program.cs:75](../CLIENT/src/Vaultee/Program.cs:75), [SessionSecurity.cs:83](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:83).
 
 - [x] Store owned secrets in page-locked native buffers (`VirtualLock`), zeroing on release, and zero native DPAPI and archive buffers before release.
   Source: [SecretBuffer.cs:16](../CLIENT/src/Vaultee.Core/Crypto/SecretBuffer.cs:16), [DataProtector.cs:143](../CLIENT/src/Vaultee.Core/Crypto/DataProtector.cs:143), [VaultTransfer.cs:12](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:12).
 
 - [x] Exclude secret dialogs from supported screen-capture APIs (`SetWindowDisplayAffinity`), fail closed if exclusion fails, and clear secret controls on close or lock.
-  Source: [SecretForm.cs:5](../CLIENT/src/Vaultee/Services/SecretForm.cs:5), [RecordDialog.cs:284](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:284).
+  Source: [SecretForm.cs:5](../CLIENT/src/Vaultee/Services/SecretForm.cs:5), [RecordDialog.cs:283](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:283).
 
 - [x] Auto-hide revealed passwords after a configurable timeout (default 15 seconds, clamped 1–300 seconds) and on hide, close, or session lock.
-  Source: [RecordDialog.cs:55](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:55), [RecordDialog.cs:275](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:275), [AppSettings.cs:20](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:20).
+  Source: [RecordDialog.cs:55](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:55), [RecordDialog.cs:274](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:274), [AppSettings.cs:20](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:20).
 
 - [x] Block native cut and copy in secret fields and use the history-excluded, timed clipboard for explicit copy actions.
   Source: [SecretTextBox.cs:7](../CLIENT/src/Vaultee/Forms/SecretTextBox.cs:7), [ClipboardService.cs:25](../CLIENT/src/Vaultee/Services/ClipboardService.cs:25), [ClipboardService.cs:63](../CLIENT/src/Vaultee/Services/ClipboardService.cs:63).
@@ -141,16 +147,16 @@ Test execution, code verification, compliance certification, and security auditi
 ## 6. UI security flows, reporting, and deployment
 
 - [x] Open only the selected record for viewing, editing, copying, or item-level PIN unlock, disabling selection-dependent actions when unselected and suppressing the context menu when locked.
-  Source: [MainForm.cs:200](../CLIENT/src/Vaultee/Forms/MainForm.cs:200), [MainForm.cs:288](../CLIENT/src/Vaultee/Forms/MainForm.cs:288), [AppController.cs:318](../CLIENT/src/Vaultee/Services/AppController.cs:318).
+  Source: [MainForm.cs:196](../CLIENT/src/Vaultee/Forms/MainForm.cs:196), [MainForm.cs:284](../CLIENT/src/Vaultee/Forms/MainForm.cs:284), [AppController.cs:324](../CLIENT/src/Vaultee/Services/AppController.cs:324).
 
 - [x] Report overdue and due-soon passwords from vault metadata only using a configurable password change limit (default 30 days, clamped 1–3650 days), and warn via a bottom-right tray popup showing aggregate counts only and closing on lock.
-  Source: [AppSettings.cs:19](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:19), [PasswordAgeReport.cs:34](../CLIENT/src/Vaultee.Core/Storage/PasswordAgeReport.cs:34), [PasswordAgeReportForm.cs:7](../CLIENT/src/Vaultee/Forms/PasswordAgeReportForm.cs:7), [PasswordAgeAlertForm.cs:7](../CLIENT/src/Vaultee/Forms/PasswordAgeAlertForm.cs:7), [MainForm.cs:135](../CLIENT/src/Vaultee/Forms/MainForm.cs:135), [MainForm.cs:420](../CLIENT/src/Vaultee/Forms/MainForm.cs:420).
+  Source: [AppSettings.cs:19](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:19), [PasswordAgeReport.cs:34](../CLIENT/src/Vaultee.Core/Storage/PasswordAgeReport.cs:34), [PasswordAgeReportForm.cs:7](../CLIENT/src/Vaultee/Forms/PasswordAgeReportForm.cs:7), [PasswordAgeAlertForm.cs:7](../CLIENT/src/Vaultee/Forms/PasswordAgeAlertForm.cs:7), [MainForm.cs:131](../CLIENT/src/Vaultee/Forms/MainForm.cs:131), [MainForm.cs:428](../CLIENT/src/Vaultee/Forms/MainForm.cs:428).
 
 - [x] Export a secret-free deployment inventory report with binary SHA-256 hashes, certificate metadata, FIPS/diagnostics observations, and synthetic DPAPI/locked-memory probes retaining native error codes.
   Source: [DeploymentReport.cs:24](../CLIENT/src/Vaultee/Services/DeploymentReport.cs:24), [DataProtector.cs:68](../CLIENT/src/Vaultee.Core/Crypto/DataProtector.cs:68).
 
 - [x] Apply standard WinForms dark presentation and DWM frame styling while retaining High Contrast system colors and capture exclusion.
-  Source: [FormAppearance.cs:20](../CLIENT/src/Vaultee/Forms/FormAppearance.cs:20), [FormAppearance.cs:196](../CLIENT/src/Vaultee/Forms/FormAppearance.cs:196), [RecordDialog.cs:90](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:90).
+  Source: [FormAppearance.cs:20](../CLIENT/src/Vaultee/Forms/FormAppearance.cs:20), [FormAppearance.cs:196](../CLIENT/src/Vaultee/Forms/FormAppearance.cs:196), [RecordDialog.cs:53](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:53).
 
 - [x] Publish framework-dependent single-file `Vaultee` executables (`.NET 8` and `.NET 10`, `win-x64` and `win-arm64`) with embedded logo, zero loose `.dll`/symbol files, and per-user startup registration using the executable path.
   Source: [Vaultee.csproj:13](../CLIENT/src/Vaultee/Vaultee.csproj:13), [Vaultee.csproj:20](../CLIENT/src/Vaultee/Vaultee.csproj:20), [build.bat:115](../build.bat:115), [Publish-Signed.ps1:160](../CLIENT/deployment/Publish-Signed.ps1:160), [LoginHelper.cs:12](../CLIENT/src/Vaultee/Services/LoginHelper.cs:12).

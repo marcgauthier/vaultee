@@ -33,6 +33,7 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/cancel-record-does-not-save", RecordCancel);
         TestRunner.Add("ui/recovery-phrase-entry-and-sheet", Phrase);
         TestRunner.Add("ui/pin-entry-create-and-access", Pin);
+        TestRunner.Add("ui/pin-entry-cancels-on-session-lock", PinCancelledOnLock);
         TestRunner.Add("ui/generator-options-and-use", Generator);
         TestRunner.Add("ui/password-actions-inline-at-default-and-enlarged", InlinePasswordActions);
         TestRunner.Add("ui/dialog-actions-fit", DialogActionsFit);
@@ -564,8 +565,7 @@ internal static class UiWorkflowTests
         using var record = new RecordDialog(RecordMode.Add, null, clipboard, 24);
         using var generator = new GenerateDialog(clipboard, 24);
         using var recovery = new VaultMasterEntryForm();
-        using var pin = new PinDialog(PinDialogMode.Create, "synthetic");
-        foreach (var dialog in new Form[] { record, generator, recovery, pin })
+        foreach (var dialog in new Form[] { record, generator, recovery })
         {
             var fields = Controls(dialog).OfType<TextBox>().Where(field => field.Parent is not UpDownBase).ToList();
             Assert.True(fields.Count > 0, "Secret dialog has no text field.");
@@ -670,8 +670,7 @@ internal static class UiWorkflowTests
             if (pin is not null && !enteredPin)
             {
                 enteredPin = true;
-                foreach (var box in Controls(pin).OfType<TextBox>())
-                    box.Text = "123456";
+                TypePin(pin);
                 Controls(pin).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
                 return;
             }
@@ -788,25 +787,123 @@ internal static class UiWorkflowTests
     private static void Pin()
     {
         Interactive();
-        foreach (var mode in new[]
+        try
         {
-            PinDialogMode.Create,
-            PinDialogMode.Access
+            foreach (var mode in new[] { PinDialogMode.Create, PinDialogMode.Access })
+            {
+                using var dialog = new PinDialog(mode, "synthetic");
+                Exception? failure = null;
+                dialog.Shown += (_, _) =>
+                {
+                    try
+                    {
+                        var fields = Controls(dialog).OfType<SecurePinField>().ToArray();
+                        Assert.Equal(mode == PinDialogMode.Create ? 2 : 1, fields.Length);
+                        var submit = Controls(dialog).OfType<Button>().Single(b => b.Text == "OK");
+                        if (mode == PinDialogMode.Create)
+                        {
+                            TypePin(fields[0], "123456");
+                            TypePin(fields[1], "654321");
+                            submit.PerformClick();
+                            var error = Controls(dialog).OfType<Label>().Single(label => label.Name == "PinError");
+                            Assert.Equal("The two PINs do not match.", error.Text);
+                            Assert.True(error.Visible && !fields[1].IsComplete, "Mismatch did not clear confirmation or show the error.");
+                            TypePin(fields[1], "123456");
+                        }
+                        else
+                        {
+                            TypePin(fields[0], "9234578x");
+                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Home, 1);
+                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Delete, 1);
+                            TypePin(fields[0], "1");
+                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.End, 1);
+                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Back, 1);
+                            TypePin(fields[0], "6");
+                        }
+                        var field = fields[0];
+                        Assert.True(field.IsComplete, "Keyboard entry did not produce six digits.");
+                        Assert.True(field.AccessibilityObject.State.HasFlag(AccessibleStates.Protected), "Accessibility field is not marked protected.");
+                        Assert.Equal("Record PIN", field.AccessibilityObject.Name);
+                        Assert.True(string.IsNullOrEmpty(field.AccessibilityObject.Value), "Accessibility exposes the PIN value.");
+                        field.Text = "654321";
+                        _ = SendPinText(field.Handle, 0x000C, 0, "654321"); // WM_SETTEXT
+                        _ = SendPinText(field.Handle, 0x00C2, 0, "654321"); // EM_REPLACESEL
+                        Assert.Equal("", field.Text);
+                        Assert.Equal((nint)0, SendPinMessage(field.Handle, 0x000E, 0, 0)); // WM_GETTEXTLENGTH
+                        Clipboard.SetText("654321");
+                        uint sequence = GetClipboardSequenceNumber();
+                        foreach (uint command in new uint[] { 0x0300, 0x0301, 0x0302 }) // Cut, Copy, Paste
+                            SendPinMessage(field.Handle, command, 0, 0);
+                        Assert.Equal(sequence, GetClipboardSequenceNumber());
+                        submit.PerformClick();
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                        dialog.AbortSecret();
+                    }
+                };
+                var result = dialog.ShowDialog();
+                if (failure is not null)
+                    throw new TestFailureException(failure.ToString());
+                Assert.Equal(DialogResult.OK, result);
+                using var value = dialog.TakeResult();
+                Assert.True(value is not null && value.Span.SequenceEqual("123456"u8), "PIN submission did not preserve the typed digits.");
+                Assert.True(dialog.TakeResult() is null, "PIN result was delivered twice.");
+            }
         }
-
-        )
-        {
-            using var dialog = new PinDialog(mode, "synthetic");
-            Show(dialog);
-            foreach (var box in Controls(dialog).OfType<TextBox>())
-                box.Text = "123456";
-            Controls(dialog).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
-            Assert.Equal(DialogResult.OK, dialog.DialogResult);
-            using var value = dialog.Result!;
-            dialog.Result = null;
-            Assert.Equal("123456", System.Text.Encoding.UTF8.GetString(value.Span));
-        }
+        finally { Clipboard.Clear(); }
     }
+
+    private static void PinCancelledOnLock()
+    {
+        Interactive();
+        try
+        {
+            using var dialog = new PinDialog(PinDialogMode.Access, "synthetic");
+            var field = Controls(dialog).OfType<SecurePinField>().Single();
+            dialog.Shown += (_, _) =>
+            {
+                TypePin(field, "123456");
+                SessionSecurity.Lock();
+            };
+            Assert.Equal(DialogResult.Cancel, dialog.ShowDialog());
+            Assert.False(field.IsComplete, "Lock retained the input.");
+            Assert.True(dialog.TakeResult() is null, "Lock released a PIN result.");
+
+            SessionSecurity.Unlock(() => { });
+            using var accepted = new PinDialog(PinDialogMode.Access, "synthetic");
+            accepted.Shown += (_, _) =>
+            {
+                TypePin(accepted);
+                Controls(accepted).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            };
+            Assert.Equal(DialogResult.OK, accepted.ShowDialog());
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Assert.True(accepted.TakeResult() is null, "A result survived a lock and a new session.");
+        }
+        finally { SessionSecurity.Unlock(() => { }); }
+    }
+
+    private static void TypePin(PinDialog dialog)
+    {
+        foreach (var field in Controls(dialog).OfType<SecurePinField>())
+            TypePin(field, "123456");
+    }
+
+    private static void TypePin(SecurePinField field, string syntheticDigits)
+    {
+        foreach (char digit in syntheticDigits)
+            SendPinMessage(field.Handle, 0x0102, digit, 1); // WM_CHAR
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW", ExactSpelling = true)]
+    private static extern nint SendPinMessage(nint window, uint message, nint wParam, nint lParam);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW",
+        ExactSpelling = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern nint SendPinText(nint window, uint message, nint wParam, string text);
 
     private static void ListContextMenuAndUnlock()
     {
@@ -881,8 +978,7 @@ internal static class UiWorkflowTests
                 if (pin is null || promptedPin)
                     return;
                 promptedPin = true;
-                foreach (var box in Controls(pin).OfType<TextBox>())
-                    box.Text = "123456";
+                TypePin(pin);
                 Controls(pin).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
             };
             timer.Start();

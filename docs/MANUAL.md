@@ -127,7 +127,7 @@ Configures your certificates and application preferences (saved to `%LOCALAPPDAT
 | **Encryption** | Dropdown of eligible encryption certificates | *(Required)* | Primary certificate whose public key wraps new/renewed record keys and whose private key unwraps them. |
 | **Signing** | Dropdown of eligible signing certificates | None | Select a signing key for vault creation, normal unlock, record writes and exports. During import you can separately choose a trusted public certificate. |
 | **Recovery (optional)** | Eligible encryption certificate or `None` | `None` | Receives a second key wrap on new records, resealed records and exports. An unavailable selection stays visible in Settings. Vault creation, saves, exports, renewal and rotation stop until you restore the certificate, select a replacement, or explicitly select `None`. Renewal applies the choice to existing records. |
-| **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay cached in locked memory during an unlocked session. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
+| **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay encrypted in locked memory during an unlocked session. Expiry erases entries in the background. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
 | **Lock after idle minutes** | Integer `1`–`120` | `5` | Minutes of inactivity inside Vaultee before automatically locking and hiding to the tray. Cannot be disabled. |
 | **Password change limit (days)** | Integer `1`–`3650` | `30` | Maximum recommended age for passwords before they appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. |
 | **Show password timeout (seconds)** | Integer `1`–`300` | `15` | How long clicking **Show** on a password detail dialog reveals the password before automatically re-masking it. |
@@ -196,7 +196,7 @@ Opens the **Add secure note** dialog (screen-capture protected):
 
 ### Unlock *(ListView right-click context menu only)*
 Appears when you right-click on an item in the vault list.
-- Verifies the selected item using your smart card and its 6-digit record PIN (prompting if the PIN is not yet cached), caches the PIN in locked memory for your configured **PIN cache minutes**, and immediately clears the decrypted secret buffers **without** opening the View dialog or copying anything to the clipboard.
+- Verifies the selected item using your smart card and its 6-digit record PIN, prompting when a cached PIN is unavailable. Vaultee encrypts the cached PIN in locked memory for your configured **PIN cache minutes** and clears the decrypted record without opening the View dialog or copying anything to the clipboard.
 - Use it to pre-authorize the selected item's current seal for viewing or copying.
 
 ### View
@@ -228,7 +228,7 @@ Copies the selected item's **Username** from vault metadata to the clipboard (ex
 ### Copy password / note
 Decrypts the selected item (prompting for its 6-digit PIN if not cached) and copies its **Password** (or **Content** for a secure note) to the clipboard, then immediately clears the decrypted record from memory.
 
-Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and phrase fields block native copy, cut and context menus, including while a password is revealed. Editable fields support keyboard paste.
+Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and phrase fields block native copy, cut and context menus, including while a password is revealed. Type record PINs using the number row or numeric keypad. Record PIN fields block paste. Other editable secret fields support keyboard paste.
 - Copied secrets are marked with Windows clipboard exclusion formats (no Win+V history or cloud sync) and automatically cleared after **30 seconds**, on row selection change, on vault lock, or on exit—without overwriting anything another application copies in the meantime.
 
 ### Per-Record PIN Retry Limit & Lockout

@@ -2,9 +2,11 @@
   <img src="images/vaultee.jpg" alt="Vaultee" width="520" />
 </p>
 
-# Vaultee
+# Vaultee — Vault Enterprise Edition
 
-Vaultee is a standalone Windows password and secure-note vault built with Windows Forms. Builds are available for .NET 8 and .NET 10. No service, server account, network connection, or automatic synchronization is required.
+**Vaultee (Vault Enterprise Edition)** is an offline Windows password and secure-note protection application designed for enterprises, businesses, and government organizations that already operate Public Key Infrastructure (PKI) certificate services—typically issued on hardware PKI smart cards.
+
+Built with Windows Forms for .NET 8 and .NET 10 with zero external NuGet dependencies, Vaultee secures credentials locally on the workstation using existing organizational encryption and signing certificates—requiring no server, cloud account, network connection, or automatic synchronization.
 
 - **[Download Vaultee for Windows (.NET 10 & .NET 8, x64 & ARM64)](docs/DOWNLOAD.md)**
 - **[User Manual & Format Reference](docs/MANUAL.md)** · **[Security Architecture](docs/SECURITY.md)** · **[Security Controls](docs/CONTROLS.md)**

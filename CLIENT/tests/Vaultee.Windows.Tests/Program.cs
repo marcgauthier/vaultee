@@ -32,6 +32,7 @@ internal static class Program
         TestRunner.Add("windows/session-lock-cancels-operation", SessionCancellation);
         TestRunner.Add("windows/session-failed-unlock-stays-locked", FailedUnlock);
         TestRunner.Add("windows/session-race-during-unlock", UnlockRace);
+        TestRunner.Add("windows/pin-cache-insertion-races-session-lock", PinCacheLockRace);
         TestRunner.Add("windows/clipboard-exclusion-formats-and-clear", ClipboardFormats);
         TestRunner.Add("windows/clipboard-preserve-new-owner", ClipboardNewOwner);
         TestRunner.Add("windows/clipboard-dispose-clears-owned", ClipboardDispose);
@@ -111,6 +112,43 @@ internal static class Program
         }
         finally { SessionSecurity.Unlock(() => { }); }
     }
+    private static void PinCacheLockRace()
+    {
+        Interactive();
+        using var cache = new PinCache();
+        using var existing = SecretBuffer.Copy("123456"u8);
+        using var late = SecretBuffer.Copy("654321"u8);
+        using var start = new ManualResetEventSlim();
+        var session = SessionSecurity.OperationToken;
+        SessionSecurity.ClearingSecrets += cache.Clear;
+        try
+        {
+            Assert.True(SessionSecurity.TryRunWhileCurrent(session, () => cache.Add(existing, "old")), "Current session could not cache a PIN.");
+            Assert.Equal(1, cache.Count);
+            var insert = Task.Run(() =>
+            {
+                start.Wait();
+                SessionSecurity.TryRunWhileCurrent(session, () => cache.Add(late, "late"));
+            });
+            var lockSession = Task.Run(() =>
+            {
+                start.Wait();
+                SessionSecurity.Lock();
+            });
+            start.Set();
+            Task.WaitAll(insert, lockSession);
+            Assert.Equal(0, cache.Count, "Cache survived a lock with the UI queue unpumped.");
+            SessionSecurity.Unlock(() => { });
+            Assert.False(SessionSecurity.TryRunWhileCurrent(session, () => cache.Add(late, "late")), "The old session token was still accepted.");
+            Assert.Equal(0, cache.Count, "An earlier session repopulated the cache after unlock.");
+        }
+        finally
+        {
+            SessionSecurity.ClearingSecrets -= cache.Clear;
+            SessionSecurity.Unlock(() => { });
+        }
+    }
+
     private static void ClipboardFormats()
     {
         Interactive();
