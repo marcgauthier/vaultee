@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="vaultee.jpg" alt="Vaultee" width="520" />
+</p>
+
 # Vaultee
 
 Vaultee is a standalone Windows password and secure-note vault built with .NET 8 Windows Forms. No service, server account, network connection, or automatic synchronization is required. There are no external packages.
@@ -55,3 +59,7 @@ See [client guide](CLIENT/docs/README.md), [file formats](CLIENT/docs/WIRE_FORMA
 ## Reporting security vulnerabilities
 
 To report a security vulnerability privately, please email [marc.gauthier3@gmail.com](mailto:marc.gauthier3@gmail.com). Do not include real passwords, PINs, private keys, recovery phrases, or vault files in your report.
+
+## Contributions, bug reports, and change requests
+
+Pull requests are not accepted for this repository. Change requests and bug reports can be submitted by email to [marc.gauthier3@gmail.com](mailto:marc.gauthier3@gmail.com).
