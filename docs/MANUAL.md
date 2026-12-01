@@ -75,6 +75,12 @@ When the vault unlocks (and periodically every 6 hours while running unlocked), 
 - A small notification window slides up from the bottom-right corner near the system tray showing **only counts** (never account names, URLs, usernames, or passwords).
 - Click **Renew now…** to open the **Password age report** and update old passwords, or **Dismiss** to close the alert (it also auto-dismisses after 12 seconds and closes immediately if the vault locks).
 
+### Appearance, High Contrast & Keyboard Navigation
+- Vaultee uses standard Windows Forms controls and .NET drawing only (Segoe UI typography, dark navy palette, blue primary actions, embedded logo, and custom `"V"` shield icon)—no external UI packages, downloaded assets, or external fonts are required.
+- Forms opened in **Windows High Contrast** mode automatically retain Windows system colors. Supported Windows 11 title bars use native frame-color attributes, while native file dialogs, message boxes, and smart-card provider prompts follow Windows/provider styling. Recovery QR codes and printed sheets keep black-on-white rendering.
+- Dialogs support **Enter** for their primary action and **Escape** to cancel or close; multiline note fields retain **Enter** for new lines.
+- Security protections remain fail-closed regardless of appearance: missing card capability, failed screen-capture exclusion, or failed memory locking blocks the affected action.
+
 ---
 
 ## 5. File Menu
@@ -91,7 +97,7 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
   1. Select the `.vaultee` file to import.
   2. Enter the **12-word recovery phrase** (BIP-39 words separated by spaces) of the exported vault.
   3. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
-- **Safety**: Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import.
+- **Safety & trust**: Trust comes exclusively from your independently selected Windows signing certificate—never from public keys embedded inside an untrusted archive. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
 
 ### Recovery sheet…
 Displays your vault's current **12-word recovery phrase** together with a scannable **QR code**.
@@ -210,6 +216,7 @@ Marks the signing key that signed the selected item as **locally revoked** after
 - Blocks all future writes, exports, and re-enrollment using that compromised signing key.
 - Pins exact hashes of existing verified records signed by that key so they remain readable while rejecting any tampered or newly forged copies.
 - Clears cached PINs. To resume saving, select a new signing certificate in **Settings** and run **File → Enroll selected signing certificate…**.
+- Revocation state is stored in the protected vault snapshot and travels in encrypted `.vaultee` exports. Because Vaultee is fully offline, there is no online freshness check, revocation service, or automatic cross-device propagation—move updated exports manually to other computers. A new computer cannot know about revocations absent from its imported snapshot or independently supplied trust.
 
 ### Copy username
 Copies the selected item's **Username** from vault metadata to the clipboard (excluded from Windows clipboard history/cloud sync and auto-cleared after 30 seconds if Vaultee still owns the clipboard).
@@ -226,11 +233,11 @@ Decrypts the selected item (prompting for its 6-digit PIN if not cached) and cop
 Opens the **About Vaultee — License** dialog showing the Vaultee logo, application version, copyright (`Copyright (c) Marc Gauthier 2026`), GNU GPLv3 notice, and clickable link to `github.com/marcgauthier/vaultee`.
 
 ### Help
-Opens this manual in your default web browser (`https://github.com/marcgauthier/vaultee/docs/MANUAL.md`).
+Opens this manual in your default web browser (`https://github.com/marcgauthier/vaultee/blob/main/docs/MANUAL.md`).
 
 ---
 
-## 8. File Locations & Backups
+## 8. File Locations, Backups & Recovery
 
 | Path | Purpose |
 | --- | --- |
@@ -241,3 +248,57 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 | `%LOCALAPPDATA%\Vaultee\local-settings.json` | Local preferences (selected certificate thumbprints, cache/lock/age/reveal timeouts, startup toggle). Contains no secrets. |
 
 > **Important**: `vault.vlt` is bound to your current Windows user profile via DPAPI. Copying `vault.vlt` directly to another computer or Windows account will not work—always use **File → Export encrypted vault…** and **File → Import encrypted vault…** to back up or transfer your vault.
+
+### Transferring a Vault to Another Computer
+Remote account adoption, server sync, and legacy data migration are not part of Vaultee (any old client data from legacy installations is left untouched and is not automatically migrated). To move a vault to another Windows PC:
+1. Export an encrypted `.vaultee` archive from the source PC (**File → Export encrypted vault…**), and keep the matching encryption/recovery card, record PINs, and 12-word recovery phrase separately.
+2. Install Vaultee on the destination PC, ensure the source's trusted signing certificate and matching encryption/recovery card are available in Windows, and select them in **Settings**.
+3. Import the `.vaultee` file (**File → Import encrypted vault…**) and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
+
+### Backup Integrity & Damage Recovery
+- Normal saves flush a unique temporary file on the same volume before atomic replacement and retain `vault.vlt.previous`. Interrupted temporary files are never promoted automatically.
+- Corrupt or unreadable local files fail closed and never trigger automatic re-enrollment or empty-vault creation.
+- If the active `vault.vlt` is damaged, close Vaultee and preserve all existing files in `%LOCALAPPDATA%\Vaultee` before restoring a known-good local protected snapshot (`vault.vlt.previous` or `vault.vlt.before-import-*`) under the same Windows profile, or importing a portable `.vaultee` export. No automatic merge or server recovery exists.
+
+---
+
+## 9. Local Vault & Encrypted Transfer Formats (Technical Reference)
+
+### Local Snapshot (`vault.vlt`)
+- The active vault file is a current-user Windows DPAPI blob containing a version-1 `LocalVaultSnapshot` JSON document with fields: `Version`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`.
+- `DeviceMaster` is an independently DPAPI-protected 16-byte vault-master entropy value.
+- `MasterVerifier` is `HMAC-SHA256(master, UTF-8("VAULTEE/MASTER-CHECK/1/" + vaultId))`, allowing Vaultee to validate recovery-phrase entry without decrypting record passwords.
+- Records use version-3 signed per-record AES-256-GCM seals with RSA-OAEP-SHA256 key wraps, 12-byte nonces, and 16-byte authentication tags. New records require the `pbkdf2-vault-v1` PIN KDF, combining the unwrapped card key, 6-digit PIN, and vault master.
+- Record authorship uses RSA-PSS-SHA256; vault identity retains the active signing key plus up to 8 historical public signing keys. Record ciphertext and signatures are copied unchanged during export/import. Secure-note titles and contents stay inside the encrypted record seal.
+
+### Schema & Size Limits
+- JSON nesting depth is capped at **16**.
+- Duplicate JSON properties, duplicate records or signers, unknown fields, invalid key identities, invalid timestamps, unsupported versions, altered signatures, and modified copies from revoked signers are rejected.
+- Maximum **10,000 records** per vault.
+- Maximum **256 MiB** for local vault files and transfer archives (including envelope overhead).
+- Per-record field limits: **4 KiB** for names, URLs, and usernames; **16 KiB** for passwords; **64 KiB** for notes.
+
+### Transfer Envelope Version 1 (`.vaultee`)
+All binary integers are little-endian except the frame nonce counter and frame AAD integers, which are big-endian. Binary lengths are signed 32-bit integers (`i32`) and are bounds-checked before allocation.
+
+1. **Header (in order)**:
+   - ASCII magic `VAULTEE-EXPORT-1` (no null terminator).
+   - Total decrypted snapshot payload length (`i32`).
+   - Primary RSA-OAEP-SHA256 wrap of a fresh 32-byte archive key: `i32` length followed by `256`–`512` bytes.
+   - Optional recovery RSA-OAEP-SHA256 wrap of the same key: `i32` length followed by `256`–`512` bytes, or `0` if absent.
+   - Random 4-byte nonce prefix.
+2. **Encrypted Payload Frames**:
+   - Payload is UTF-8 `LocalVaultSnapshot` JSON with `DeviceMaster` empty, `Created` set to export time, and no preferences, PIN caches, PINs, recovery phrase, master entropy, or private keys. Metadata, identity, and signer history are encrypted alongside the already-sealed records.
+   - Each frame consists of `i32` ciphertext length (`0`–`65,536`), ciphertext bytes, and a 16-byte AES-256-GCM tag.
+   - Frame nonce: `prefix || u64be(sequence)`, starting at `0`.
+   - Frame AAD: `SHA256(exact header) || u64be(sequence) || i32be(frame length)`.
+   - A final zero-length authenticated frame is mandatory. Readers require the exact declared payload length, strictly sequential framing, and zero trailing bytes between the terminal frame and the signature.
+3. **Signature & Destination Verification**:
+   - A trailing RSA-PSS-SHA256 signature covers every preceding byte (header, all ciphertext frames, and terminal frame), sized to the independently trusted signing RSA modulus.
+   - Vaultee verifies this signature **before** unwrapping the archive key or decrypting any payload; an archive's embedded public key is never trusted to authenticate itself.
+   - After decryption, the embedded current signer must match the independently selected signer and must not be revoked, and every enclosed record is individually schema-validated and signature-verified.
+   - On import, Vaultee checks the entered recovery phrase against `MasterVerifier`, re-protects the master with destination-user DPAPI, preserves known same-vault revocations (rejecting any differing copies signed by revoked keys or locally revoked archive signers), and commits atomically.
+   - Already-exported `.vaultee` files cannot be retroactively updated; they keep their original card, recovery phrase, and PIN requirements.
+
+### Architecture & Validation Reference
+Vaultee's solution is split into `Vaultee.Core` (cryptography, signing, single-file storage, transfer framing, and reporting) and `Vaultee` (Windows Forms UI, session/tray lifecycle, and controller orchestration). For automated controller, UI, smart-card, and manual validation details, see the [test coverage and execution guide](../CLIENT/tests/README.md).

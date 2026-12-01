@@ -52,7 +52,7 @@ A six-digit PIN has only one million possible values. It is not equivalent to a 
 
 Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer.
 
-Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](CLIENT/docs/SIGNING_REVOCATIONS.md).
+Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](docs/MANUAL.md#mark-signing-key-compromised).
 
 ## Lost cards, replacement certificates, and recovery
 
@@ -87,7 +87,7 @@ These protections do not make a compromised Windows session or computer safe. Ot
 
 Protect the Windows account, cards, recovery private keys, recovery phrase, and backups. Keep recovery material separately from the computer and verify recovery with a disposable test vault before relying on it.
 
-Implementation and format details are in [WIRE_FORMAT.md](CLIENT/docs/WIRE_FORMAT.md); source references are in [CONTROLS.md](CONTROLS.md). See the [test coverage guide](CLIENT/tests/README.md) for automated checks, actual test results, and remaining real-card, Windows-profile, and physical-storage validation. A documented security mechanism is not a claim that every deployment or recovery scenario has been certified.
+Implementation and format details are in [docs/MANUAL.md](docs/MANUAL.md#9-local-vault--encrypted-transfer-formats-technical-reference); source references are in [CONTROLS.md](CONTROLS.md). See the [test coverage guide](CLIENT/tests/README.md) for automated checks, actual test results, and remaining real-card, Windows-profile, and physical-storage validation. A documented security mechanism is not a claim that every deployment or recovery scenario has been certified.
 
 ## Native and archive buffer cleanup
 

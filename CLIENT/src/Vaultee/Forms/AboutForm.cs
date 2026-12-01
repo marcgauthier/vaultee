@@ -5,7 +5,7 @@ namespace Vaultee.Forms;
 // Displays Vaultee logo, copyright, GPLv3 license notice, and repository link.
 public sealed class AboutForm : Form
 {
-    internal const string HelpManualUrl = "https://github.com/marcgauthier/vaultee/docs/MANUAL.md";
+    internal const string HelpManualUrl = "https://github.com/marcgauthier/vaultee/blob/main/docs/MANUAL.md";
 
     public AboutForm()
     {

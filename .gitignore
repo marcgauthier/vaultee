@@ -25,3 +25,4 @@ config/users.json
 
 # Local application output
 /build/
+/TODO.md

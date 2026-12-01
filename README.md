@@ -54,7 +54,7 @@ Implementation validation on 2026-11-30: Release solution build passed with zero
 
 Detailed test coverage, group filters, hardware configuration and manual acceptance steps are in [tests/README.md](CLIENT/tests/README.md).
 
-See [client guide](CLIENT/docs/README.md), [file formats](CLIENT/docs/WIRE_FORMAT.md), [security controls](CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
+See the [user manual & format reference](docs/MANUAL.md), [security controls](CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
 
 ## Reporting security vulnerabilities
 
