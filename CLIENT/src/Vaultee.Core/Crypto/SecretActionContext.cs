@@ -4,14 +4,26 @@ namespace Vaultee.Core.Crypto;
 // operation from an earlier locked session publish its late result.
 public sealed class SecretActionContext : IDisposable
 {
-    private static readonly AsyncLocal<CancellationToken?> Current = new();
-    private readonly CancellationToken? _previous;
-    public SecretActionContext(CancellationToken token)
+    private static readonly AsyncLocal<SecretActionContext?> Current = new();
+    private readonly SecretActionContext? _previous;
+    private readonly CancellationToken token;
+    private readonly Action<Action>? publish;
+    public SecretActionContext(CancellationToken token, Action<Action>? publish = null)
     {
         token.ThrowIfCancellationRequested();
         _previous = Current.Value;
-        Current.Value = token;
+        this.token = token;
+        this.publish = publish;
+        Current.Value = this;
     }
-    public static void Check() => Current.Value?.ThrowIfCancellationRequested();
+    public static void Check() => Current.Value?.token.ThrowIfCancellationRequested();
+    internal static void Commit(Action publication)
+    {
+        Check();
+        if (Current.Value?.publish is { } guarded)
+            guarded(publication);
+        else
+            publication();
+    }
     public void Dispose() => Current.Value = _previous;
 }

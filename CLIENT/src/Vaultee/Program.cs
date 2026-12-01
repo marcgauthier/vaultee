@@ -72,6 +72,7 @@ internal static class Program
             SessionSecurity.Lock();
         }
         using var idle = new InactivityLock(() => controller.Settings.EffectiveIdleLockMinutes());
+        using var cardMonitor = new SmartCardMonitor(SessionSecurity.Lock);
         Application.AddMessageFilter(idle);
         try { Application.Run(new MainForm(controller, showLoginOnStart: requireLogin && !startHidden)); }
         finally { Application.RemoveMessageFilter(idle); }

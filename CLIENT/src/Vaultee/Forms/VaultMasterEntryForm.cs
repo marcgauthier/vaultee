@@ -11,7 +11,7 @@ namespace Vaultee.Forms;
 // to the caller, which owns and clears it.
 public sealed class VaultMasterEntryForm : SecretForm
 {
-    private readonly TextBox _txtPhrase = new()
+    private readonly SecretTextBox _txtPhrase = new()
     {
         Dock = DockStyle.Fill,
         Multiline = true,
@@ -21,13 +21,20 @@ public sealed class VaultMasterEntryForm : SecretForm
     };
     private readonly Label _lblInfo = new() { AutoSize = true, MaximumSize = new System.Drawing.Size(420, 0) };
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public SecretBuffer? Result
     {
         get; set;
     }
 
-    public VaultMasterEntryForm()
+    private readonly CancellationToken? unlockAttempt;
+    internal override CancellationToken DialogLifetime => unlockAttempt ?? base.DialogLifetime;
+
+    public VaultMasterEntryForm() : this(null, false) { }
+
+    internal VaultMasterEntryForm(CancellationToken? unlockAttempt, bool authorizeRecovery)
     {
+        this.unlockAttempt = unlockAttempt;
         FormAppearance.Initialize(this);
         _ = Handle; // Capture exclusion must succeed before populating secret controls.
         Text = "Vault master required";
@@ -43,8 +50,9 @@ public sealed class VaultMasterEntryForm : SecretForm
             ColumnCount = 1,
             Padding = new Padding(24, 12, 24, 20),
         };
-        _lblInfo.Text = "Enter the 12-word vault recovery phrase for this vault. " +
-            "It is needed once on each new device, then kept DPAPI-protected for this user.";
+        _lblInfo.Text = authorizeRecovery
+            ? "The enrolled signing key could not authorize this action. Enter the current local vault's 12-word recovery phrase to authorize recovery, or cancel."
+            : "Enter the 12-word recovery phrase for the vault you are importing.";
         grid.Controls.Add(_lblInfo, 0, grid.RowCount++);
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(_txtPhrase, 0, grid.RowCount++);
@@ -59,12 +67,12 @@ public sealed class VaultMasterEntryForm : SecretForm
         grid.Controls.Add(bottom, 0, grid.RowCount++);
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(grid);
-        FormAppearance.Heading(this, "Restore your vault", "Enter your recovery phrase to continue.");
+        FormAppearance.Heading(this, authorizeRecovery ? "Authorize vault recovery" : "Restore your vault", "Enter your recovery phrase to continue.");
     }
 
     private void OnOk(object? sender, EventArgs e)
     {
-        SessionSecurity.RequireUnlocked();
+        DialogLifetime.ThrowIfCancellationRequested();
         SecretBuffer entropy;
         try
         {

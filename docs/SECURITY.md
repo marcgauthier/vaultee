@@ -32,6 +32,14 @@ The certificate contains a public key and identifies its matching private key. T
 
 A newly issued certificate does not automatically unlock records protected by an older certificate. Vaultee also identifies wrapping certificates by their certificate fingerprint; retaining only an unrelated replacement certificate is insufficient.
 
+Session unlock verifies a fresh RSA-PSS challenge with the active signing key identified in the DPAPI-protected snapshot. Signing-key replacement requires proof from both the proposed key and the current vault authority. Importing a different vault identity or signing authority also requires authorization from the destination's current authority before backup and replacement.
+
+If the active signer is unavailable or locally revoked, recovery requires an independently entered 12-word phrase matching the current vault verifier and a successful RSA-OAEP-SHA256 challenge with a selected primary or recovery private key. For a populated vault, the certificate fingerprint must occur in a verified record's wrapping information. For an empty vault, the phrase supplies the vault binding and the selected encryption or recovery key must still complete the challenge. Locally revoked signing keys are ineligible as recovery credentials even when the same key has encryption usage. A lock event during the challenge invalidates the unlock attempt.
+
+When the vault unlocks, Vaultee inspects the selected certificates' private-key storage providers (CNG/CSP). If any selected certificate is a software certificate with an exportable private key, Vaultee warns the user that using a software certificate instead of a hardware-backed certificate (such as a PKI smart card) is not recommended, while still permitting unlock.
+
+When the vault unlocks or reloads certificates, Windows checks the selected certificates' CRL or OCSP endpoints in the background. Certificate-dependent saves, export, renewal, and signer enrollment wait for the relevant checks to finish. Vaultee checks again at file replacement and retains confirmed revocations across certificate refresh and session lock for the running process. A completed unavailable check permits offline work unless Vaultee already confirmed revocation. Existing records can still be read and migrated to usable replacement certificates.
+
 ### 4. The 12-word phrase represents the vault master
 
 The recovery phrase encodes the randomly generated 128-bit vault master secret. It is not a user-chosen password and is not an additional independent copy of the encryption key.
@@ -42,17 +50,19 @@ The master participates in encryption and decryption during normal use, even tho
 
 ## Record PINs and the smart-card PIN
 
-Every password or note can have a different six-digit record PIN. The application asks for a PIN when creating a record. PINs are not saved in the vault or included in exports; they may be cached in memory for the configured lifetime. Disabling caching forces a prompt, and session locking clears cached PINs.
+Every password or note can have its own six-digit record PIN. A cached PIN authorizes only the vault, record and encrypted seal that supplied it. Renewal and phrase rotation use that same scope. Disabling caching requires a separate prompt for each record. Session locking clears cached PINs.
 
 The record PIN is separate from the smart card's own PIN. Windows or the card provider manages the card PIN prompt; Vaultee manages the record PIN.
 
-A six-digit PIN has only one million possible values. It is not equivalent to a strong standalone password. If an attacker obtains both the unwrapped record key and the vault master, PIN guesses can be checked offline against the encrypted record. PBKDF2 adds work per guess, but the record PIN has no guaranteed smart-card-style retry lockout.
+A six-digit PIN has only one million possible values. It is not equivalent to a strong standalone password. Vaultee enforces a persistent, DPAPI-protected per-record PIN retry limit (`%LOCALAPPDATA%\Vaultee\pin-lockout.dat`, storing hashed record keys only): 5 consecutive wrong user-entered PINs lock that record for 1 minute, escalating to 5 minutes, 15 minutes, 1 hour, and 24 hours, failing closed on corrupt lockout state or backwards clock rollback. This throttles interactive guessing inside the application; however, if an attacker obtains an offline copy of both the unwrapped record key and the vault master, PIN guesses can still be checked offline against the encrypted record outside the app's local counter (mitigated by 120,000-iteration PBKDF2 per record).
+
+Vaultee records retry-state initialization before accepting a PIN. A missing initialized retry file blocks PIN verification. Restore the current protected retry-state file under the same Windows profile, or transfer a verified portable backup to a clean Windows profile with all recovery materials. Restoring earlier valid profile files can roll back local counters.
 
 ## Signatures protect integrity
 
 Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer.
 
-Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](docs/MANUAL.md#mark-signing-key-compromised).
+Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](MANUAL.md#mark-signing-key-compromised).
 
 ## Lost cards, replacement certificates, and recovery
 
@@ -67,6 +77,8 @@ Encryption and signing certificates have separate roles. Losing only the signing
 
 Recovery protection must be established before the loss. **Selecting a recovery certificate in Settings does not update existing records.** Use **Renew record encryption…** to add that recovery wrapping to existing records, and verify the result. New records saved with a configured recovery certificate receive its recovery wrapping.
 
+When a configured recovery certificate is missing or ineligible, vault creation, record saves, bulk renewal, phrase rotation and archive export fail before publication. Settings retains the missing selection when saving unrelated preferences. Explicitly selecting None allows subsequent writes with the primary recipient alone.
+
 Renewal and recovery-phrase rotation build a complete replacement snapshot before publication. Failure or cancellation must preserve the prior complete vault rather than publish a partially renewed dataset.
 
 ## Export, import, and backups
@@ -75,7 +87,11 @@ An encrypted `.vaultee` export contains sealed records, encrypted metadata, and 
 
 Exports exclude private keys, the vault master and its phrase, record PINs, and PIN-cache contents. Import verifies independent signing trust, the archive and record signatures, and the entered recovery phrase. The destination protects its local snapshot and master under its own Windows user profile. Replacing an existing vault requires confirmation and an encrypted local backup.
 
+The importer accepts an independently trusted public signing certificate, including an expired one. Both runtime targets reject private-key bundles in the certificate picker. Trust comes from the user's independent verification of the source certificate or signing key fingerprint. The archive has no trusted signing timestamp, so the certificate's validity period cannot establish when it was signed. The importer still verifies the archive signature and applies the destination's known signing-key revocations.
+
 Opening an archive and opening its records are separate operations. Adding a new archive recipient does not automatically give that recipient access to the enclosed record keys. Renew the records when changing their encryption recipients.
+
+Selection and export enforce the archive's RSA modulus limits for both recipients. The writer checks each actual wrapped key length against its modulus. The reader requires a 256–512 byte primary wrap and accepts a zero-length wrap only in the optional recovery slot.
 
 Backups are snapshots. **Older exports retain their original certificate, recovery-key, phrase, and record-PIN requirements.** Renewing the active vault does not update files already exported. Create and verify a new export after renewal or phrase rotation, and retain the requirements of any older backups you keep.
 
@@ -87,7 +103,9 @@ These protections do not make a compromised Windows session or computer safe. Ot
 
 Protect the Windows account, cards, recovery private keys, recovery phrase, and backups. Keep recovery material separately from the computer and verify recovery with a disposable test vault before relying on it.
 
-Implementation and format details are in [docs/MANUAL.md](docs/MANUAL.md#9-local-vault--encrypted-transfer-formats-technical-reference); source references are in [CONTROLS.md](CONTROLS.md). See the [test coverage guide](CLIENT/tests/README.md) for automated checks, actual test results, and remaining real-card, Windows-profile, and physical-storage validation. A documented security mechanism is not a claim that every deployment or recovery scenario has been certified.
+Credential, PIN, generator and recovery-phrase text boxes suppress native copy, cut and context menus. The explicit copy actions publish through Vaultee's clipboard owner with Windows history and cloud exclusions.
+
+Implementation and format details are in [MANUAL.md](MANUAL.md#9-local-vault--encrypted-transfer-formats-technical-reference); source references are in [CONTROLS.md](CONTROLS.md). See the [test coverage guide](../CLIENT/tests/README.md) for automated checks, actual test results, and remaining real-card, Windows-profile, and physical-storage validation. A documented security mechanism is not a claim that every deployment or recovery scenario has been certified.
 
 ## Native and archive buffer cleanup
 
@@ -95,13 +113,15 @@ DPAPI unprotection clears its native plaintext output before releasing it, inclu
 
 Archive formats and cryptographic parameters are unchanged. The 256 MiB file limit keeps frame sequences far below the 64-bit nonce-counter limit. RNG failures abort export before publication.
 
+Record opens dispose the decrypted password, notes and used PIN if post-decryption bookkeeping fails. Completed failed PIN attempts can update the protected counter even when a session locks during verification.
+
 Publication uses an exclusively created temporary file, flushes and closes it before replacement, and cleans up only files the operation owns. Failed writes, flushes, closes and replacements preserve the prior complete destination. If cleanup also fails, both errors are reported and the owned temporary file may remain. Simulated failures do not establish physical power-loss durability or media sanitization.
 
 ## Automatic inactivity locking and deployment reports
 
-Once the main vault window opens, Vaultee locks after five minutes without keyboard, mouse or pointer input within the application. Settings allows 1–120 minutes; inactivity locking cannot be disabled. Activity in another application does not extend the deadline. The background checker runs every 500 ms independently of the UI message loop. Provider calls may finish before cancellation is observed, but canceled operations cannot publish through the existing operation checks. A late input does not unlock an expired session.
+Once the main vault window opens, Vaultee locks after five minutes without keyboard, mouse or pointer input within the application. Settings allows 1–120 minutes; inactivity locking cannot be disabled. Activity in another application does not extend the deadline. The background checker runs every 500 ms independently of the UI message loop. File replacement and session locking share a gate. If session locking wins, the operation cannot replace the file. A replacement already admitted finishes before the lock takes effect. A late input does not unlock an expired session.
 
-Idle locking uses the existing session invalidation: cancellation, cooperative disposal of owned secrets, clearing the PIN cache and owned clipboard, closing secret windows, and clearing the main list. UI cleanup waits for the UI thread to respond. Unlock requires the Windows desktop and selected certificates to be available; it does not guarantee a new card PIN prompt because providers may cache authorization. Card-removal detection and enforced fresh user verification remain unimplemented.
+Idle locking and smart-card removal monitoring (`winscard.dll` PC/SC background watcher) use the existing session invalidation: cancellation, cooperative disposal of owned secrets, clearing the PIN cache and owned clipboard, closing secret windows, and clearing the main list. Removing a present card, unplugging an occupied reader, or stopping the PC/SC service while a card is present locks immediately. UI cleanup waits for the UI thread to respond. Unlock requires the Windows desktop and selected certificates to be available; it does not guarantee a new card PIN prompt because providers may cache authorization. Enforced fresh provider user verification remains provider-dependent.
 
 File > Save deployment security report writes JSON with the application/runtime/Windows versions, architecture, selected binary versions and SHA-256 hashes, diagnostics environment observation, Windows FIPS policy observation, selected certificate algorithm/validity/key-size metadata, and synthetic DPAPI/locked-memory probe results. No vault is read and no card private-key operation is requested. It excludes account names, vault paths, certificate subjects/thumbprints, PINs, passwords and private keys. Treat deployment inventory as operational information when sharing it.
 
@@ -111,10 +131,10 @@ A passing probe is functional evidence only. The report does not establish CMVP/
 
 Current-user DPAPI requires usable Windows profile resources for the process identity. Error 2 is now preserved as an inner Win32Exception and accompanied by a safe profile/context hint; deployment probes record the numeric native error when available. The application continues to fail closed.
 
-The [independent diagnostic](CLIENT/deployment/Test-CurrentUserDpapi.ps1) compares a minimal native call with Microsoft's ProtectedData implementation using synthetic data. Both fail in the current tool execution context, alongside Vaultee. No application-specific interop discrepancy was found; the profile/context diagnosis remains an inference until acceptance passes under the intended interactive account. See [DPAPI troubleshooting](CLIENT/deployment/DPAPI-TROUBLESHOOTING.md). The application does not load profiles, switch accounts or fall back to machine-wide protection.
+The independent diagnostic compares a native call with Microsoft's ProtectedData implementation using synthetic data. Both probes passed in the current validation environment. Run the diagnostic again under the intended deployment account and verify cross-profile isolation separately. [Independent diagnostic](../CLIENT/deployment/Test-CurrentUserDpapi.ps1) · [DPAPI troubleshooting](../CLIENT/deployment/DPAPI-TROUBLESHOOTING.md)
 
 ## Locking to the system tray
 
 A lock notification clears the main list/search and hides the main window from the desktop/taskbar while retaining its tray icon. Owned managed dialogs are canceled, and secret dialogs continue to use session cancellation and clearing. UI visibility changes occur when the UI thread processes the notification; background invalidation still cancels operation tokens independently.
 
-Tray Open and double-click restore a locked view without changing the session token or loading item metadata. The explicit Unlock vault/File > Unlock action retains the existing desktop/certificate checks. Failed verification leaves the session locked. Queued notifications from an earlier, already-unlocked session cannot hide the newly unlocked window. Restoring from the tray does not establish fresh card-PIN verification.
+Tray **Show** and double-click open the Login window. **Unlock vault** checks the desktop and requires a private-key challenge from the active signer or the recovery procedure above. Failed or interrupted verification leaves the session locked. A card provider can reuse cached PIN authorization for the challenge.

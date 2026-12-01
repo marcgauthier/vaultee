@@ -6,6 +6,7 @@ using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 [assembly: InternalsVisibleTo("Vaultee.Core.Tests")]
+[assembly: InternalsVisibleTo("Vaultee.Windows.Tests")]
 [assembly: InternalsVisibleTo("Vaultee.LiveTests")]
 namespace Vaultee.Core.Crypto;
 

@@ -34,6 +34,14 @@ public sealed class FirstRunForm : Form
                 {
                     action();
                 }
+                catch (RecoveryCertificateUnavailableException ex)
+                {
+                    MessageBox.Show(this, ex.Message);
+                }
+                catch (RevocationCheckPendingException ex)
+                {
+                    MessageBox.Show(this, ex.Message);
+                }
                 catch (Exception)
                 {
                     MessageBox.Show(this, "The operation failed. Check the selected certificates, card and file; existing data was retained.");

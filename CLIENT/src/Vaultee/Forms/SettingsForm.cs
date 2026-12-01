@@ -28,7 +28,7 @@ public sealed class SettingsForm : Form
         Controls.Add(grid);
         FormAppearance.Heading(this, "Certificates & preferences", "Choose your vault certificates and how Vaultee locks.");
         var certificates = controller.AvailableCertificates();
-        ComboBox Pick(string label, string? selected, Func<X509Certificate2, bool> filter)
+        ComboBox Pick(string label, string? selected, Func<X509Certificate2, bool> filter, bool retainMissing = false)
         {
             var box = new ComboBox
             {
@@ -49,14 +49,16 @@ public sealed class SettingsForm : Form
             for (int i = 0; i < box.Items.Count; i++)
                 if (((Item)box.Items[i]!).Id == selected)
                     box.SelectedIndex = i;
+            if (retainMissing && selected is not null && box.SelectedIndex == 0)
+                box.SelectedIndex = box.Items.Add(new Item("Configured certificate (unavailable)", selected));
             grid.Controls.Add(new Label { Text = label, AutoSize = true });
             grid.Controls.Add(box);
             return box;
         }
 
         var enc = Pick("Encryption", controller.Settings.EncThumbprint, CertificateSelector.IsEncryptionCandidate);
-        var sign = Pick("Signing / import trust", controller.Settings.SignThumbprint, CertificateSelector.IsSigningCandidate);
-        var recovery = Pick("Recovery (optional)", controller.Settings.RecoveryThumbprint, CertificateSelector.IsEncryptionCandidate);
+        var sign = Pick("Signing", controller.Settings.SignThumbprint, CertificateSelector.IsSigningCandidate);
+        var recovery = Pick("Recovery (optional)", controller.Settings.RecoveryThumbprint, CertificateSelector.IsEncryptionCandidate, retainMissing: true);
         var ttl = new NumericUpDown
         {
             Name = "PinCacheMinutes",
@@ -109,9 +111,9 @@ public sealed class SettingsForm : Form
         grid.SetColumnSpan(actions, 2);
         save.Click += (_, _) =>
         {
-            if (((Item)enc.SelectedItem!).Id is null || ((Item)sign.SelectedItem!).Id is null)
+            if (((Item)enc.SelectedItem!).Id is null)
             {
-                MessageBox.Show(this, "Select encryption and signing certificates.");
+                MessageBox.Show(this, "Select an encryption certificate.");
                 return;
             }
 

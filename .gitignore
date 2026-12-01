@@ -23,6 +23,16 @@ config/users.json
 !config/*.example
 
 
-# Local application output
-/build/
+# Signing credentials & metadata (never commit)
+*.pfx
+*.p12
+*signing-metadata*.json
+metadata.json
+
+# Local application output (publish the 4 release .exe binaries in /build/)
+/build/*
+!/build/Vaultee-net8-win-x64.exe
+!/build/Vaultee-net8-win-arm64.exe
+!/build/Vaultee-net10-win-x64.exe
+!/build/Vaultee-net10-win-arm64.exe
 /TODO.md

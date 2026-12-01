@@ -20,10 +20,11 @@ public enum PinDialogMode
 public sealed class PinDialog : SecretForm
 {
     private readonly PinDialogMode _mode;
-    private readonly TextBox _txtPin = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
-    private readonly TextBox _txtConfirm = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
+    private readonly SecretTextBox _txtPin = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
+    private readonly SecretTextBox _txtConfirm = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true, MaxLength = RecordPin.Length };
     private readonly Label _lblInfo = new() { AutoSize = true, MaximumSize = new System.Drawing.Size(360, 0) };
 
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public SecretBuffer? Result
     {
         get; set;

@@ -254,7 +254,7 @@ public sealed class LocalVaultStore
         internal virtual void Delete(string temp) => File.Delete(temp);
     }
 
-    internal static void Publish(string path, byte[] bytes, PublicationFiles files)
+    internal static void Publish(string path, byte[] bytes, PublicationFiles files, bool sessionBound = true)
     {
         var absolute = Path.GetFullPath(path);
         Directory.CreateDirectory(Path.GetDirectoryName(absolute)!);
@@ -281,8 +281,10 @@ public sealed class LocalVaultStore
                 { throw new AggregateException(writeFailure, closeError); }
             }
             PublicationFaultForTests?.Invoke("publish");
-            SecretActionContext.Check();
-            files.Commit(temp, absolute);
+            if (sessionBound)
+                SecretActionContext.Commit(() => files.Commit(temp, absolute));
+            else
+                files.Commit(temp, absolute);
             owned = false;
         }
         catch (Exception ex) { failure = ex; throw; }
@@ -297,7 +299,7 @@ public sealed class LocalVaultStore
         }
     }
 
-    public void Import(LocalVaultSnapshot candidate, ReadOnlySpan<byte> master)
+    public void Import(LocalVaultSnapshot candidate, ReadOnlySpan<byte> master, Action<LocalVaultSnapshot>? authorizeTrustChange = null)
     {
         lock (gate)
         {
@@ -306,6 +308,13 @@ public sealed class LocalVaultStore
                 var previous = Load();
                 if (previous.RevokedKeys.Contains(candidate.Identity.SigningKeyId))
                     throw new InvalidDataException("The archive signer is already revoked on this computer.");
+                if (previous.Identity.VaultId != candidate.Identity.VaultId ||
+                    previous.Identity.SigningKeyId != candidate.Identity.SigningKeyId)
+                {
+                    if (authorizeTrustChange is null)
+                        throw new CryptographicException("Replacing the vault authority requires authorization.");
+                    authorizeTrustChange(previous);
+                }
                 if (previous.Identity.VaultId == candidate.Identity.VaultId)
                 {
                     foreach (var key in previous.RevokedKeys)

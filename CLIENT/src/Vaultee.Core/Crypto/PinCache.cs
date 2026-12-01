@@ -18,6 +18,7 @@ public sealed class PinCache : IDisposable
 
     private sealed class CachedPin
     {
+        public string Scope { get; }
         public SecretBuffer Pin
         {
             get;
@@ -26,8 +27,9 @@ public sealed class PinCache : IDisposable
         {
             get;
         }
-        public CachedPin(SecretBuffer pin, DateTimeOffset expires)
+        public CachedPin(string scope, SecretBuffer pin, DateTimeOffset expires)
         {
+            Scope = scope;
             Pin = pin;
             Expires = expires;
         }
@@ -63,7 +65,7 @@ public sealed class PinCache : IDisposable
     // expiry; past the cap the least-recently-added entry is
     // evicted. A TTL at or below zero disables caching entirely
     // (every open prompts).
-    public void Add(SecretBuffer pin)
+    public void Add(SecretBuffer pin, string scope = "")
     {
         ArgumentNullException.ThrowIfNull(pin);
         RecordPin.ValidatePin(pin.Span);
@@ -77,7 +79,7 @@ public sealed class PinCache : IDisposable
             PruneLocked();
             foreach (CachedPin existing in _pins)
             {
-                if (existing.Pin.Span.SequenceEqual(pin.Span))
+                if (existing.Scope == scope && CryptographicOperations.FixedTimeEquals(existing.Pin.Span, pin.Span))
                 {
                     return;
                 }
@@ -88,24 +90,32 @@ public sealed class PinCache : IDisposable
                 _pins.RemoveLast();
                 last.Pin.Dispose();
             }
-            _pins.AddFirst(new CachedPin(pin.Clone(), _clock() + TimeToLive));
+            _pins.AddFirst(new CachedPin(scope, pin.Clone(), _clock() + TimeToLive));
         }
     }
 
     // Live entries, most-recently-added first. Caller owns the
     // clones and must dispose them promptly.
-    public IReadOnlyList<SecretBuffer> Snapshot()
+    public IReadOnlyList<SecretBuffer> Snapshot(string scope = "")
     {
         lock (_gate)
         {
             ThrowIfDisposed();
             PruneLocked();
             var live = new List<SecretBuffer>(_pins.Count);
-            foreach (CachedPin entry in _pins)
+            try
             {
-                live.Add(entry.Pin.Clone());
+                foreach (CachedPin entry in _pins)
+                    if (entry.Scope == scope)
+                        live.Add(entry.Pin.Clone());
+                return live;
             }
-            return live;
+            catch
+            {
+                foreach (var pin in live)
+                    pin.Dispose();
+                throw;
+            }
         }
     }
 

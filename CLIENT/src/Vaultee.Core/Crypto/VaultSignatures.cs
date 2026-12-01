@@ -166,9 +166,12 @@ public static class VaultSignatures
         }
     }
 
+    public static bool IsSupportedRsaSize(int bits) =>
+        bits >= Pwv2Constants.MinWrappedKey * 8 && bits <= Pwv2Constants.MaxWrappedKey * 8 && bits % 8 == 0;
+
     public static void RequireRsaSize(int bits)
     {
-        if (bits < 2048 || bits > 4096)
+        if (!IsSupportedRsaSize(bits))
         {
             throw new VaultVerifyException("Unusable RSA key size.");
         }

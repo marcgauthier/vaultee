@@ -27,11 +27,11 @@ public sealed class RecordDialog : SecretForm
     private readonly ClipboardService _clipboard;
     private readonly int _defaultLength;
 
-    private readonly TextBox _txtName = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _txtUrl = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _txtUser = new() { Dock = DockStyle.Fill };
-    private readonly TextBox _txtPass = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
-    private readonly TextBox _txtNotes = new() { Dock = DockStyle.Fill, Multiline = true, AcceptsReturn = true, Height = 60 };
+    private readonly SecretTextBox _txtName = new() { Dock = DockStyle.Fill };
+    private readonly SecretTextBox _txtUrl = new() { Dock = DockStyle.Fill };
+    private readonly SecretTextBox _txtUser = new() { Dock = DockStyle.Fill };
+    private readonly SecretTextBox _txtPass = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+    private readonly SecretTextBox _txtNotes = new() { Dock = DockStyle.Fill, Multiline = true, AcceptsReturn = true, Height = 60 };
     private readonly Button _btnShow = new() { Text = "Show", Name = "InlineAction", Width = 62, AccessibleName = "Show password" };
     private readonly System.Windows.Forms.Timer _hideTimer = new();
     private bool _passwordVisible;

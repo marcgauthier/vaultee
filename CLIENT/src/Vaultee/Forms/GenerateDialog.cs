@@ -14,7 +14,7 @@ public sealed class GenerateDialog : SecretForm
     private readonly CheckBox _chkLower = new() { Text = "a–z", Checked = true, AutoSize = true };
     private readonly CheckBox _chkDigits = new() { Text = "0–9", Checked = true, AutoSize = true };
     private readonly CheckBox _chkSpecial = new() { Text = "Special", Checked = true, AutoSize = true };
-    private readonly TextBox _txtResult = new() { ReadOnly = true, Width = 320 };
+    private readonly SecretTextBox _txtResult = new() { ReadOnly = true, Width = 320 };
 
     public string? GeneratedPassword
     {

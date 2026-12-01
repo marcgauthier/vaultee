@@ -16,6 +16,9 @@ public static class VaultTransfer
     internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, FillRandom random, Action<byte[]>? observePayload = null)
     {
+        VaultSignatures.RequireRsaSize(encryption.KeySize);
+        if (recovery is not null)
+            VaultSignatures.RequireRsaSize(recovery.KeySize);
         LocalVaultStore.Validate(vault);
         var signerId = Convert.ToHexString(SHA256.HashData(signing.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
         if (signerId != vault.Identity.SigningKeyId || vault.RevokedKeys.Contains(signerId))
@@ -44,8 +47,11 @@ public static class VaultTransfer
             using var writer = new BinaryWriter(output, Encoding.UTF8, true);
             writer.Write(Magic);
             writer.Write(payload.Length);
-            WriteBlob(writer, encryption.Encrypt(key.Span, RSAEncryptionPadding.OaepSHA256));
-            WriteBlob(writer, recovery is null ? Array.Empty<byte>() : recovery.Encrypt(key.Span, RSAEncryptionPadding.OaepSHA256));
+            WriteWrap(writer, encryption, key);
+            if (recovery is null)
+                writer.Write(0);
+            else
+                WriteWrap(writer, recovery, key);
             var prefix = new byte[4];
             random(prefix);
             writer.Write(prefix);
@@ -101,8 +107,8 @@ public static class VaultTransfer
         int total = reader.ReadInt32();
         if (total < 1 || total > LocalVaultStore.MaxBytes - 1024 * 1024)
             throw new InvalidDataException("Invalid payload size.");
-        var primary = ReadBlob(reader);
-        var secondary = ReadBlob(reader);
+        var primary = ReadWrap(reader, optional: false);
+        var secondary = ReadWrap(reader, optional: true);
         byte[]? key = null;
         try
         {
@@ -178,16 +184,21 @@ public static class VaultTransfer
         }
     }
 
-    private static void WriteBlob(BinaryWriter writer, byte[] bytes)
+    private static void WriteWrap(BinaryWriter writer, RSA recipient, SecretBuffer key)
     {
+        var bytes = recipient.Encrypt(key.Span, RSAEncryptionPadding.OaepSHA256);
+        if (bytes.Length != recipient.KeySize / 8)
+            throw new CryptographicException("Invalid RSA wrapping output.");
         writer.Write(bytes.Length);
         writer.Write(bytes);
     }
 
-    private static byte[] ReadBlob(BinaryReader reader)
+    private static byte[] ReadWrap(BinaryReader reader, bool optional)
     {
         int length = reader.ReadInt32();
-        if (length != 0 && (length < 256 || length > 512))
+        if (optional && length == 0)
+            return Array.Empty<byte>();
+        if (length is < Pwv2Constants.MinWrappedKey or > Pwv2Constants.MaxWrappedKey)
             throw new InvalidDataException("Invalid wrapping size.");
         var bytes = reader.ReadBytes(length);
         if (bytes.Length != length)

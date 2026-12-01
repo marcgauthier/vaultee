@@ -156,7 +156,7 @@ public sealed class MainForm : Form
         Action(file.DropDownItems, "Enroll selected signing certificate…", () =>
         {
             if (MessageBox.Show(this, "Enroll the signing certificate selected in Settings? Its public key will become the authority for future saves and exports.", "Rotate signer", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK)
-                controller.EnrollSelectedSigner();
+                controller.EnrollSelectedSigner(() => VaultImportDialogs.ReadPhrase(this, null, true));
         });
         Action(file.DropDownItems, "Renew record encryption…", () =>
         {
@@ -168,7 +168,7 @@ public sealed class MainForm : Form
             if (MessageBox.Show(this,
                 "Create a new recovery phrase and re-encrypt every record?\n\n" +
                 "Every password and secure note must be unlocked with its record PIN so it can be re-encrypted under the new recovery phrase using its own PIN. " +
-                "PINs already in memory and PINs entered during rotation are tried automatically; you will be prompted for any record whose PIN is not yet in memory.\n\n" +
+                "Vaultee uses each record's cached PIN when available and prompts separately for each remaining record.\n\n" +
                 "Keep the new recovery phrase safely. Older exports still need the old phrase.",
                 "Rotate recovery", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK)
                 return;
@@ -534,10 +534,10 @@ public sealed class MainForm : Form
 
     private void UnlockVault()
     {
-        SessionSecurity.Unlock(() =>
+        SessionSecurity.Unlock(attempt =>
         {
             controller.ReloadCertificates();
-            if (!controller.CertificatesReady) throw new InvalidOperationException();
+            controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(unlockForm, attempt, true));
         });
         unlockForm.HideToTray();
         ApplyUnlockedPresentation();
@@ -548,10 +548,34 @@ public sealed class MainForm : Form
         WindowState = FormWindowState.Normal;
         Activate();
         UpdateTrayToggle();
+        WarnIfSoftwareExportableCertificates();
         ageAlertShownInSession = false;
         Run(() => CheckPasswordAgeAlert());
         ageCheckTimer.Start();
     }
+
+    private void WarnIfSoftwareExportableCertificates()
+    {
+        var roles = controller.GetSoftwareExportableSelectedCertificateRoles();
+        if (roles.Count == 0)
+            return;
+        string roleList = string.Join(", ", roles);
+        string message =
+            $"Warning: Your selected {roleList} certificate(s) use a software certificate with an exportable private key.\n\n" +
+            "Using a software certificate instead of a hardware-backed certificate (such as a PKI smart card) is not recommended, " +
+            "because an exportable software private key can be copied or extracted from this computer.";
+        if (SoftwareCertificateWarningHandler is not null)
+            SoftwareCertificateWarningHandler(this, message, "Vaultee — Software certificate warning");
+        else
+            MessageBox.Show(this, message, "Vaultee — Software certificate warning", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<IWin32Window, string, string>? RevocationWarningHandler { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<IWin32Window, string, string>? SoftwareCertificateWarningHandler { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<IWin32Window, string, string>? PinLockoutWarningHandler { get; set; }
 
     private string Selected() => list.SelectedItems.Count == 1 ? (string)list.SelectedItems[0].Tag! : throw new InvalidOperationException("Select an item.");
     private void Run(Action action, IWin32Window? owner = null)
@@ -562,6 +586,32 @@ public sealed class MainForm : Form
         }
         catch (OperationCanceledException)
         {
+        }
+        catch (VaultPinLockoutException ex)
+        {
+            if (PinLockoutWarningHandler is not null)
+                PinLockoutWarningHandler(owner ?? this, ex.Message, "Vaultee");
+            else
+                MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (RecoveryCertificateUnavailableException ex)
+        {
+            MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (RevocationCheckPendingException ex)
+        {
+            MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (PinRetryStateMissingException ex)
+        {
+            MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (VaultCertificateRevokedException ex)
+        {
+            if (RevocationWarningHandler is not null)
+                RevocationWarningHandler(owner ?? this, ex.Message, "Vaultee — Revoked certificate");
+            else
+                MessageBox.Show(owner ?? this, ex.Message, "Vaultee — Revoked certificate", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (Exception)
         {
@@ -601,6 +651,8 @@ public sealed class MainForm : Form
     private void EditCore(RecordMode mode, string? recordId, bool note, IWin32Window? owner)
     {
         using var operation = SessionSecurity.BeginOperation();
+        if (mode != RecordMode.View)
+            controller.EnsureSelectedCertificatesNotRevokedForWrite();
         using var lease = controller.Lease.Acquire();
         using var record = mode == RecordMode.Add ? null : controller.OpenRecord(recordId!, lease);
         using var dialog = new RecordDialog(mode, record, clipboard, controller.Settings.DefaultPasswordLength, note, controller.Settings.EffectivePasswordRevealSeconds());
@@ -618,7 +670,10 @@ public sealed class MainForm : Form
         string? file = dialogs.SelectFile(owner);
         if (file is null)
             return false;
-        var candidate = controller.ReadImport(file);
+        using var sourceSigner = dialogs.SelectSigner(owner, controller.SignCert);
+        if (sourceSigner is null)
+            return false;
+        var candidate = controller.ReadImport(file, sourceSigner);
         using var master = dialogs.ReadPhrase(owner);
         if (master is null)
             return false;
@@ -626,7 +681,7 @@ public sealed class MainForm : Form
             throw new InvalidOperationException("Incorrect recovery phrase.");
         if (!dialogs.ConfirmReplacement(owner, candidate))
             return false;
-        controller.Import(candidate, master);
+        controller.Import(candidate, master, () => VaultImportDialogs.ReadPhrase(owner, null, true));
         return true;
     }
 

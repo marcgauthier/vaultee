@@ -24,14 +24,22 @@ internal static class WorkflowTests
         TestRunner.Add("workflow/adding-recovery-requires-reseal", AddRecovery);
         TestRunner.Add("workflow/interrupted-renewal-preserves-whole-vault", FailedRenewal);
         TestRunner.Add("workflow/recovery-phrase-rotation-and-old-export", RotatePhrase);
-        TestRunner.Add("workflow/rotate-reuses-in-memory-pins-across-records", RotateReusesInMemoryPins);
+        TestRunner.Add("workflow/rotate-keeps-pin-cache-record-scoped", RotateKeepsPinsScoped);
         TestRunner.Add("workflow/interrupted-phrase-rotation-preserves-whole-vault", FailedPhraseRotation);
         TestRunner.Add("workflow/signing-rotation-historical-records-and-new-writes", RotateSigner);
+        TestRunner.Add("workflow/unlock-and-enrollment-require-existing-authority", VerifyAuthority);
+        TestRunner.Add("workflow/missing-configured-recovery-preserves-vault-and-backup", MissingConfiguredRecovery);
         TestRunner.Add("workflow/revoked-signer-blocks-writes-and-exports", Revoke);
         TestRunner.Add("workflow/revoked-signer-cannot-be-reenrolled", ReenrollRevoked);
         TestRunner.Add("workflow/import-replaces-with-restorable-backup", ImportReplacement);
         TestRunner.Add("workflow/wrong-phrase-and-backup-failure-preserve-live", FailedImport);
         TestRunner.Add("workflow/cross-profile-transfer-recovery-and-wrong-trust", Transfer);
+        TestRunner.Add("workflow/recovery-card-and-expired-public-signer-restore", RestoreWithPublicSigner);
+        TestRunner.Add("workflow/pin-cache-and-missing-lockout-state-fail-closed", PinScopeAndMissingState);
+        TestRunner.Add("workflow/record-is-disposed-when-bookkeeping-fails", RecordCleanupOnBookkeepingFailure);
+        TestRunner.Add("workflow/revocation-guards-final-save-renewal-and-export", RevocationAtPublication);
+        TestRunner.Add("workflow/pending-revocation-blocks-publication", PendingRevocation);
+        TestRunner.Add("workflow/lock-guards-final-publication", LockAtPublication);
         TestRunner.Add("workflow/old-signed-export-cannot-undo-local-revocation", RevokedImport);
         TestRunner.Add("workflow/preferences-persist-and-corruption-fails-closed", Preferences);
         TestRunner.Add("workflow/missing-certificates-block-creation", MissingCertificates);
@@ -356,7 +364,7 @@ internal static class WorkflowTests
         Assert.True(CryptographicOperations.FixedTimeEquals(old.MasterVerifier, LocalVaultStore.Verifier(oldMaster.Span, old.Identity.VaultId)), "Old backup lost its original phrase.");
     }
 
-    private static void RotateReusesInMemoryPins()
+    private static void RotateKeepsPinsScoped()
     {
         using var f = new Fixture();
         var ids = new List<(string Id, string Name, string Pin)>();
@@ -373,8 +381,7 @@ internal static class WorkflowTests
         }
         f.Controller.SaveSettings();
 
-        // Part A: Reopen with empty cache, pre-cache one PIN ("111111"), then rotate.
-        // Only the missing distinct PIN ("222222") should be prompted once across all 6 records.
+        // The cached PIN authorizes only the record that supplied it.
         using (var c = f.NewController())
         {
             c.ReloadCertificates();
@@ -391,12 +398,11 @@ internal static class WorkflowTests
                 return SecretBuffer.FromText(expectedPin);
             };
             var phrase1 = c.ResealAll(true);
-            Assert.Equal(1, prompts, "Pre-cached PIN should open its matching records without prompting, and the second PIN should be asked once.");
+            Assert.Equal(5, prompts, "A cached PIN must authorize only its original record.");
             Assert.True(phrase1 != f.Phrase, "Phrase did not rotate.");
         }
 
-        // Part B: With PinCacheMinutes = 0, rotation must still prompt at most once per distinct PIN (2 total for 6 records),
-        // and leave zero PINs cached after completion.
+        // Disabled caching requires a fresh prompt for every record.
         using (var c = f.NewController())
         {
             c.ReloadCertificates();
@@ -409,7 +415,7 @@ internal static class WorkflowTests
                 return SecretBuffer.FromText(expectedPin);
             };
             _ = c.ResealAll(true);
-            Assert.Equal(2, prompts, "Rotation with PinCacheMinutes=0 must still reuse in-memory PINs within the operation.");
+            Assert.Equal(6, prompts, "Rotation must prompt once per record with caching disabled.");
 
             // After ResealAll finishes, cache must remain cleared (subsequent open still prompts)
             // and each record must remain bound to its own distinct PIN (wrong PIN rejected).
@@ -425,7 +431,7 @@ internal static class WorkflowTests
                 using var opened = c.OpenRecord(item.Id, lease);
                 Assert.Equal("synthetic-password", opened.PasswordString());
             }
-            Assert.Equal(6, postPrompts, "Operation PIN pool must be cleared after ResealAll when PinCacheMinutes=0.");
+            Assert.Equal(6, postPrompts);
 
             // Verify cross-PIN isolation: record 0 ("111111") must reject "222222" and record 1 ("222222") must reject "111111".
             c.PinPrompt = _ => SecretBuffer.FromText("222222");
@@ -463,6 +469,71 @@ internal static class WorkflowTests
         f.Export();
     }
 
+    private static void VerifyAuthority()
+    {
+        using var f = new Fixture();
+        f.Controller.VerifyUnlock();
+        f.Add();
+        var before = f.Disk();
+        var newEnc = f.Certificate("unrelated");
+        var newSign = f.Certificate("replacement");
+        f.Certificates.Remove(f.Sign);
+        f.Select(newEnc, newSign);
+        Assert.Throws<CryptographicException>(() => f.Controller.VerifyUnlock(() => VaultMnemonic.ToEntropy(f.Phrase)));
+        Assert.Throws<CryptographicException>(() => f.Controller.EnrollSelectedSigner(() => VaultMnemonic.ToEntropy(f.Phrase)));
+        f.Select(f.Enc, newSign);
+        Assert.Throws<CryptographicException>(() => f.Controller.VerifyUnlock());
+        Assert.Throws<CryptographicException>(f.Controller.EnrollSelectedSigner);
+        using (var other = new Fixture())
+        using (var archiveMaster = VaultMnemonic.ToEntropy(other.Phrase))
+        {
+            var candidate = other.Controller.ReadImport(other.Export());
+            Assert.Throws<CryptographicException>(() => f.Controller.Import(candidate, archiveMaster));
+            Assert.Throws<CryptographicException>(() => f.Controller.Import(candidate, archiveMaster, () => archiveMaster.Clone()));
+            Assert.Equal(0, Directory.GetFiles(f.DirectoryPath, "*.before-import-*").Length);
+        }
+        Assert.Throws<OperationCanceledException>(() => f.Controller.VerifyUnlock(() => null));
+        Assert.Throws<CryptographicException>(() => f.Controller.EnrollSelectedSigner(() => new SecretBuffer(16)));
+        f.Controller.VerifyUnlock(() => VaultMnemonic.ToEntropy(f.Phrase));
+        f.Unchanged(before);
+        f.Controller.EnrollSelectedSigner(() => VaultMnemonic.ToEntropy(f.Phrase));
+        f.Controller.VerifyUnlock();
+        f.Certificates.Add(f.Sign);
+        f.Select(f.Enc, f.Sign);
+        Assert.Throws<CryptographicException>(() => f.Controller.VerifyUnlock());
+    }
+
+    private static void MissingConfiguredRecovery()
+    {
+        using var f = new Fixture();
+        var recovery = f.Certificate("configured-recovery");
+        f.Select(f.Enc, f.Sign, recovery);
+        var id = f.Add();
+        var archive = f.Export();
+        var before = f.Disk();
+        var backup = File.ReadAllBytes(archive);
+        f.Certificates.Remove(recovery);
+        try
+        {
+            f.Controller.ReloadCertificates();
+            Assert.Throws<RecoveryCertificateUnavailableException>(() => f.Add());
+            Assert.Throws<RecoveryCertificateUnavailableException>(() => f.Controller.StageSave(Fixture.Input(id, "edit", false)));
+            Assert.Throws<RecoveryCertificateUnavailableException>(() => f.Controller.ResealAll(false));
+            Assert.Throws<RecoveryCertificateUnavailableException>(() => f.Controller.ResealAll(true));
+            Assert.Throws<RecoveryCertificateUnavailableException>(() => f.Controller.Export(archive));
+            f.Unchanged(before);
+            Assert.True(backup.SequenceEqual(File.ReadAllBytes(archive)), "Existing export changed.");
+            Assert.Equal("synthetic-password", f.Password(id));
+        }
+        finally { f.Certificates.Add(recovery); }
+        f.Controller.ReloadCertificates();
+        f.Controller.ResealAll(false);
+        Assert.NotNull(f.Controller.Store.Load().Records.Single().Sealed.RecoveryWrappedKey);
+        f.Select(f.Enc, f.Sign);
+        f.Controller.ResealAll(false);
+        Assert.Null(f.Controller.Store.Load().Records.Single().Sealed.RecoveryWrappedKey);
+    }
+
     private static void Revoke()
     {
         using var f = new Fixture();
@@ -473,7 +544,8 @@ internal static class WorkflowTests
         Assert.Throws<CryptographicException>(() => f.Export());
         var replacement = f.Certificate("safe-signer");
         f.Select(f.Enc, replacement);
-        f.Controller.EnrollSelectedSigner();
+        Assert.Throws<CryptographicException>(f.Controller.EnrollSelectedSigner);
+        f.Controller.EnrollSelectedSigner(() => VaultMnemonic.ToEntropy(f.Phrase));
         f.Add("new");
         Assert.Equal(2, f.Controller.ListRecords().Count);
     }
@@ -553,6 +625,179 @@ internal static class WorkflowTests
         using var master = VaultMnemonic.ToEntropy(f.Phrase);
         Assert.Throws<InvalidDataException>(() => f.Controller.Import(f.Controller.ReadImport(archive), master));
         f.Unchanged(before);
+    }
+
+    private static void RestoreWithPublicSigner()
+    {
+        using var source = new Fixture();
+        var recovery = source.Certificate("recovery-only");
+        source.Select(source.Enc, source.Sign, recovery);
+        var id = source.Add();
+        var archive = source.Export();
+        using var key = source.Sign.GetRSAPrivateKey()!;
+        var request = new CertificateRequest("CN=expired-source", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var expired = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-5), DateTimeOffset.UtcNow.AddDays(-1));
+        using var publicOnly = CertificateSelector.LoadPublicCertificate(expired.RawData);
+        using var destination = new Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(recovery));
+        destination.Select(recovery, destination.Sign);
+        Assert.False(publicOnly.HasPrivateKey, "Fixture exposes the old signing private key.");
+        Assert.Throws<CryptographicException>(() => destination.Controller.ReadImport(archive, destination.Sign));
+        var candidate = destination.Controller.ReadImport(archive, publicOnly);
+        using var phrase = VaultMnemonic.ToEntropy(source.Phrase);
+        destination.Controller.Import(candidate, phrase);
+        destination.Controller.EnrollSelectedSigner(() => phrase.Clone());
+        destination.Controller.ResealAll(false);
+        Assert.Equal("synthetic-password", destination.Password(id));
+        Assert.Equal(id, destination.Controller.ReadImport(destination.Export()).Records.Single().RecordId);
+    }
+
+    private static void PinScopeAndMissingState()
+    {
+        using var f = new Fixture();
+        var first = f.Add("first");
+        var second = f.Add("second");
+        f.Controller.SaveSettings();
+        using var reopened = f.NewController();
+        reopened.ReloadCertificates();
+        reopened.PinPrompt = _ => SecretBuffer.FromText("123456");
+        using var lease = reopened.Lease.Acquire();
+        using (reopened.OpenRecord(first, lease)) { }
+        reopened.PinPrompt = _ => throw new OperationCanceledException();
+        Assert.Throws<OperationCanceledException>(() => reopened.OpenRecord(second, lease));
+        File.Delete(reopened.PinLockout.FilePath);
+        using var restarted = f.NewController();
+        restarted.ReloadCertificates();
+        restarted.PinPrompt = _ => throw new TestFailureException("Missing state reached the PIN prompt.");
+        Assert.Throws<PinRetryStateMissingException>(() => restarted.OpenRecord(first, lease));
+    }
+
+    private static void RecordCleanupOnBookkeepingFailure()
+    {
+        using var record = new SecretRecord
+        {
+            PasswordUtf8 = SecretBuffer.FromText("synthetic"),
+            NotesUtf8 = SecretBuffer.FromText("synthetic note"),
+            PinUtf8 = SecretBuffer.FromText("123456")
+        };
+        using var password = record.PasswordUtf8;
+        using var notes = record.NotesUtf8;
+        using var pin = record.PinUtf8;
+        Assert.Throws<IOException>(() => AppController.CompleteRecordOpen(record, () => throw new IOException()));
+        Assert.True(password.IsClosed && notes.IsClosed && pin.IsClosed, "Failed bookkeeping left secret buffers open.");
+    }
+
+    private static void RevocationAtPublication()
+    {
+        foreach (string operation in new[] { "save", "renew", "export" })
+        {
+            using var f = new Fixture();
+            var id = f.Add();
+            _ = f.Password(id);
+            var path = f.Export();
+            var before = f.Disk();
+            var backup = File.ReadAllBytes(path);
+            LocalVaultStore.PublicationFaultForTests = stage =>
+            {
+                if (stage != "publish") return;
+                f.Controller.RevocationChecker = cert => cert.Thumbprint == f.Enc.Thumbprint
+                    ? CertificateSelector.RevocationStatus.Revoked : CertificateSelector.RevocationStatus.Good;
+                f.Controller.BeginBackgroundRevocationCheck().GetAwaiter().GetResult();
+            };
+            try
+            {
+                Assert.Throws<VaultCertificateRevokedException>(() =>
+                {
+                    switch (operation)
+                    {
+                        case "save": f.Add(); break;
+                        case "renew": f.Controller.ResealAll(false); break;
+                        case "export": f.Controller.Export(path); break;
+                    }
+                });
+            }
+            finally { LocalVaultStore.PublicationFaultForTests = null; }
+            f.Controller.RevocationChecker = _ => CertificateSelector.RevocationStatus.Unavailable;
+            f.Controller.ReloadCertificates();
+            f.Controller.ActiveRevocationCheckTask.GetAwaiter().GetResult();
+            Assert.Throws<VaultCertificateRevokedException>(() => f.Controller.Export(path));
+            f.Unchanged(before);
+            Assert.True(backup.SequenceEqual(File.ReadAllBytes(path)), "Blocked publication changed an existing backup.");
+        }
+    }
+
+    private static void LockAtPublication()
+    {
+        UiWorkflowTests.Interactive();
+        using var f = new Fixture();
+        var before = f.Disk();
+        LocalVaultStore.PublicationFaultForTests = stage =>
+        {
+            if (stage == "publish") Task.Run(SessionSecurity.Lock).GetAwaiter().GetResult();
+        };
+        try
+        {
+            Assert.Throws<OperationCanceledException>(() => f.Add());
+            f.Unchanged(before);
+        }
+        finally
+        {
+            LocalVaultStore.PublicationFaultForTests = null;
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+
+        using var lockStarted = new ManualResetEventSlim();
+        Task? lockTask = null;
+        var path = Path.Combine(f.DirectoryPath, "publication-test");
+        try
+        {
+            using var operation = SessionSecurity.BeginOperation(commit =>
+            {
+                lockTask = Task.Run(() =>
+                {
+                    lockStarted.Set();
+                    SessionSecurity.Lock();
+                });
+                Assert.True(lockStarted.Wait(5000), "Lock task did not start.");
+                Assert.False(lockTask.IsCompleted, "Lock finished during an admitted file replacement.");
+                commit();
+            });
+            LocalVaultStore.Publish(path, [1]);
+            lockTask!.GetAwaiter().GetResult();
+            Assert.True(SessionSecurity.IsLocked && File.Exists(path), "Admitted replacement must finish before locking.");
+        }
+        finally
+        {
+            lockTask?.GetAwaiter().GetResult();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private static void PendingRevocation()
+    {
+        using var f = new Fixture();
+        using var finish = new ManualResetEventSlim();
+        f.Controller.RevocationChecker = _ =>
+        {
+            if (!finish.Wait(5000))
+                throw new TimeoutException();
+            return CertificateSelector.RevocationStatus.Unavailable;
+        };
+        var check = f.Controller.BeginBackgroundRevocationCheck();
+        try
+        {
+            Assert.Throws<RevocationCheckPendingException>(() => f.Add());
+            Assert.Throws<RevocationCheckPendingException>(() => f.Export());
+        }
+        finally
+        {
+            finish.Set();
+            check.GetAwaiter().GetResult();
+        }
+        f.Add();
+        f.Export();
     }
 
     private static void Preferences()

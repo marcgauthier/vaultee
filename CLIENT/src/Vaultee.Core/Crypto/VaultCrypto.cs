@@ -39,6 +39,37 @@ public sealed class VaultPinException : Exception
     }
 }
 
+// Raised when a record has reached its persistent per-record PIN failure
+// limit and is temporarily locked out. Kept distinct from VaultPinException
+// so callers do not catch it and re-prompt for a PIN during active lockout.
+public sealed class VaultPinLockoutException : Exception
+{
+    public VaultPinLockoutException(string message, int failedAttempts, TimeSpan remainingLockout, DateTimeOffset lockedUntilUtc)
+        : base(message)
+    {
+        FailedAttempts = failedAttempts;
+        RemainingLockout = remainingLockout;
+        LockedUntilUtc = lockedUntilUtc;
+    }
+
+    public int FailedAttempts { get; }
+    public TimeSpan RemainingLockout { get; }
+    public DateTimeOffset LockedUntilUtc { get; }
+}
+
+// Raised when an issuing CA's CRL/OCSP check confirms that a selected
+// certificate has been revoked and cannot be used for new writes.
+public sealed class VaultCertificateRevokedException : InvalidOperationException
+{
+    public VaultCertificateRevokedException(string message, IReadOnlyList<string> revokedRoles)
+        : base(message)
+    {
+        RevokedRoles = revokedRoles;
+    }
+
+    public IReadOnlyList<string> RevokedRoles { get; }
+}
+
 // A vault-master-bound seal was opened without the enrolled master:
 // the user must enter the recovery phrase first. Stays distinct from
 // VaultPinException (wrong PIN) and VaultFormatException (bad seal).

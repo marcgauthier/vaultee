@@ -1,6 +1,6 @@
 # Vaultee User Manual
 
-Vaultee is a standalone Windows password and secure-note vault built with .NET 8 Windows Forms. All data stays local on your computer—no account, cloud sync, or network connection is required. Each entry is individually encrypted using your smart-card/certificate key, a 6-digit record PIN, and your vault's 12-word recovery phrase, and the local vault file is protected with current-user Windows DPAPI.
+Vaultee is a standalone Windows password and secure-note vault with builds for .NET 8 and .NET 10. All data stays local on your computer—no account, cloud sync, or network connection is required. Each entry is individually encrypted using your smart-card/certificate key, a 6-digit record PIN, and your vault's 12-word recovery phrase, and the local vault file is protected with current-user Windows DPAPI.
 
 ---
 
@@ -8,7 +8,7 @@ Vaultee is a standalone Windows password and secure-note vault built with .NET 8
 
 ### Requirements
 - Windows 10/11 (x64 or ARM64)
-- [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/8.0)
+- Install the Desktop Runtime that matches your Vaultee build from [DOWNLOAD.md](DOWNLOAD.md). [Download .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) · [Download .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A usable encryption and signing certificate in your Windows current-user certificate store (for example, an Entrust or other supported smart card/reader)
 
 ### Command-Line Options
@@ -27,7 +27,7 @@ Run `Vaultee.exe` with any of the following optional arguments:
 
 When no vault exists yet in `%LOCALAPPDATA%\Vaultee\vault.vlt`, Vaultee opens the **Welcome to Vaultee** setup window:
 
-- **Certificates…**: Opens **Settings** so you can choose your **Encryption**, **Signing / import trust**, and optional **Recovery** certificates before creating or importing a vault.
+- **Certificates…**: Opens **Settings** so you can choose your **Encryption**, **Signing**, and optional **Recovery** certificates before creating or importing a vault.
 - **Create vault**: Tests RSA-OAEP decryption and RSA-PSS signing with your selected certificates, creates a fresh encrypted vault, and displays your **12-word Recovery Sheet**. Print or write down the recovery phrase and store it safely offline.
 - **Import vault…**: Imports a portable `.vaultee` backup exported from another computer (see [Import encrypted vault…](#import-encrypted-vault)).
 
@@ -40,7 +40,8 @@ Whenever you restart Vaultee on an existing vault—or restore Vaultee after it 
 - **Encryption certificate**: Dropdown listing eligible encryption certificates from your current-user Windows store (pre-selected from your saved settings).
 - **Signing certificate**: Dropdown listing eligible signing certificates (pre-selected from your saved settings).
 - **Refresh certificates**: Re-scans the Windows certificate store (use this if you inserted your smart card after the window opened).
-- **Unlock vault**: Verifies that the selected certificates are available and unlocks the vault session, opening the main password list window. If you changed certificate selections, the confirmed choices are saved automatically once unlock succeeds.
+- Choose **Unlock vault** with the vault's active signing certificate selected. Its private key must sign a fresh challenge before the list opens. Windows may prompt for the card PIN. Vaultee saves changed certificate selections after successful unlock and warns about software-backed exportable keys.
+- If the signing card is lost or locally revoked, select an eligible replacement signing certificate and select an existing record's primary or recovery card under **Encryption**, or use the previously configured **Recovery** card. After that card proves it can decrypt a challenge, enter the current local vault's 12-word phrase. For an empty vault, use your selected encryption card and the original phrase. Canceling returns you to Login. To authorize future writes with the new signer, use **Enroll selected signing certificate…**.
 - **Footer**: Shows copyright (`Copyright (c) Marc Gauthier 2026`), GNU GPLv3 free-software notice, and a link to `github.com/marcgauthier/vaultee`.
 
 Closing (`X`) or minimizing the Login window hides it to the system tray without stopping Vaultee.
@@ -68,6 +69,7 @@ Once unlocked, the main Vaultee window displays:
 Vaultee automatically locks, cancels active secret operations, closes secret and owned dialogs, clears cached PINs and owned clipboard data, and hides to the system tray when:
 - You choose **File → Lock**.
 - The configured **inactivity timeout** expires (default **5 minutes** without keyboard/mouse input inside Vaultee).
+- A present **smart card is removed** from its reader, an occupied reader is unplugged, or the Windows Smart Card service stops while a card is present.
 - Windows locks, disconnects, logs off, or suspends.
 
 ### Password Renewal Tray Alert
@@ -95,9 +97,11 @@ Creates a portable, signed, AES-GCM encrypted `.vaultee` archive of your entire 
 Replaces the local vault with a portable `.vaultee` archive (import **replaces** rather than merges).
 - **Inputs**:
   1. Select the `.vaultee` file to import.
-  2. Enter the **12-word recovery phrase** (BIP-39 words separated by spaces) of the exported vault.
-  3. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
-- **Safety & trust**: Trust comes exclusively from your independently selected Windows signing certificate—never from public keys embedded inside an untrusted archive. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
+  2. Choose the independently trusted source signing certificate. Browse to a public `.cer` file or confirm the selected signing certificate. The public certificate can be expired. Confirm its fingerprint through a trusted source before importing.
+  3. Enter the **12-word recovery phrase** (BIP-39 words separated by spaces) of the exported vault.
+  4. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
+  5. When replacing a different vault or changing the active signing key, keep the current local signing card available. If it cannot authorize replacement, Vaultee requests recovery authorization for the current local vault. This prompt takes the current vault's phrase and requires a usable local recipient as described under Login. The earlier archive prompt takes the source phrase.
+- **Safety & trust**: Vaultee verifies archive signatures with the source certificate you independently trust. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
 
 ### Recovery sheet…
 Displays your vault's current **12-word recovery phrase** together with a scannable **QR code**.
@@ -121,8 +125,8 @@ Configures your certificates and application preferences (saved to `%LOCALAPPDAT
 | Setting | Valid Input / Range | Default | Purpose |
 | --- | --- | --- | --- |
 | **Encryption** | Dropdown of eligible encryption certificates | *(Required)* | Primary certificate whose public key wraps new/renewed record keys and whose private key unwraps them. |
-| **Signing / import trust** | Dropdown of eligible signing certificates | *(Required)* | Certificate used to sign saved records/exports and trusted when verifying imports. |
-| **Recovery (optional)** | Dropdown of eligible encryption certificates or `None` | `None` | Optional backup certificate that receives a second key wrap on new/resealed records so records can still be opened if the primary card is lost. Adding or changing this applies to existing records after running **Renew record encryption…**. |
+| **Signing** | Dropdown of eligible signing certificates | None | Select a signing key for vault creation, normal unlock, record writes and exports. During import you can separately choose a trusted public certificate. |
+| **Recovery (optional)** | Eligible encryption certificate or `None` | `None` | Receives a second key wrap on new records, resealed records and exports. An unavailable selection stays visible in Settings. Vault creation, saves, exports, renewal and rotation stop until you restore the certificate, select a replacement, or explicitly select `None`. Renewal applies the choice to existing records. |
 | **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay cached in locked memory during an unlocked session. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
 | **Lock after idle minutes** | Integer `1`–`120` | `5` | Minutes of inactivity inside Vaultee before automatically locking and hiding to the tray. Cannot be disabled. |
 | **Password change limit (days)** | Integer `1`–`3650` | `30` | Maximum recommended age for passwords before they appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. |
@@ -133,16 +137,16 @@ Click **Save** to apply and persist changes, or **Cancel** to discard.
 
 ### Enroll selected signing certificate…
 Enrolls the signing certificate currently selected in **Settings** as the active signing authority for future saves and exports.
-- **Requirements**: Your selected signing certificate must have an accessible private key (Vaultee tests signing/verification first) and must not be locally revoked. Up to 8 retired signing keys are retained in vault history so older records remain verifiable.
+- Vaultee verifies the replacement private key and asks the active signer to authorize the change. If the active signer is unavailable or locally revoked, use a vault encryption or recovery card and enter the current phrase again. A locally revoked key cannot be enrolled. The vault retains up to eight retired public keys for signature verification.
 
 ### Renew record encryption…
 Re-encrypts every record in the vault to the **Encryption** and optional **Recovery** certificates currently selected in **Settings**, keeping your existing recovery phrase, record IDs, versions, and timestamps intact.
-- **Requirements**: Access to the old decryption/recovery key(s) and each record's 6-digit PIN. PINs already in memory or entered during renewal are automatically tried across matching records.
+- **Requirements**: Access to the old decryption/recovery key(s) and each record's 6-digit PIN. A cached PIN applies only to the original record and seal.
 - **Atomicity**: Runs as a single transaction; if cancelled or if any record fails, the existing vault remains completely unchanged.
 
 ### Rotate recovery phrase…
 Generates a brand-new 12-word recovery phrase (vault master) and re-encrypts every record under the new phrase while preserving each record's own 6-digit PIN.
-- **Requirements**: Every record must be unlocked with its card key and its own 6-digit PIN. PINs already in memory and PINs entered during rotation are tried automatically for matching records, so you are prompted at most once per distinct PIN not yet in memory (even when `PIN cache minutes` is `0`).
+- **Requirements**: Every record must be unlocked with its card key and its own 6-digit PIN. With caching disabled, expect a separate prompt for every record.
 - **Output**: Displays the new **Recovery sheet** upon completion and updates the status bar with the count of re-encrypted records. Older `.vaultee` exports still require their original recovery phrase.
 
 ### Lock *(and Unlock when locked)*
@@ -193,7 +197,7 @@ Opens the **Add secure note** dialog (screen-capture protected):
 ### Unlock *(ListView right-click context menu only)*
 Appears when you right-click on an item in the vault list.
 - Verifies the selected item using your smart card and its 6-digit record PIN (prompting if the PIN is not yet cached), caches the PIN in locked memory for your configured **PIN cache minutes**, and immediately clears the decrypted secret buffers **without** opening the View dialog or copying anything to the clipboard.
-- Useful for pre-unlocking an item's PIN before copying or opening multiple entries that share a PIN.
+- Use it to pre-authorize the selected item's current seal for viewing or copying.
 
 ### View
 Opens the selected item in read-only **View password** or **View secure note** mode (also triggered by double-clicking a row).
@@ -223,7 +227,22 @@ Copies the selected item's **Username** from vault metadata to the clipboard (ex
 
 ### Copy password / note
 Decrypts the selected item (prompting for its 6-digit PIN if not cached) and copies its **Password** (or **Content** for a secure note) to the clipboard, then immediately clears the decrypted record from memory.
+
+Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and phrase fields block native copy, cut and context menus, including while a password is revealed. Editable fields support keyboard paste.
 - Copied secrets are marked with Windows clipboard exclusion formats (no Win+V history or cloud sync) and automatically cleared after **30 seconds**, on row selection change, on vault lock, or on exit—without overwriting anything another application copies in the meantime.
+
+### Per-Record PIN Retry Limit & Lockout
+Vaultee persists failed user-entered PIN attempts per record in `%LOCALAPPDATA%\Vaultee\pin-lockout.dat` (DPAPI-protected, storing only hashed record keys—never names or PINs):
+- Only an explicit wrong PIN counts toward failures. Cached PINs apply to a single record seal, including during rotation.
+- If Vaultee reports missing initialized retry state, close it and restore the current `pin-lockout.dat` under the same Windows profile. If unavailable, import a verified portable backup under a clean profile using the original recovery materials.
+- After **5 consecutive failed attempts** on the same record, that record is temporarily locked with escalating cooldowns: **1 minute** (5th failure), **5 minutes** (6th), **15 minutes** (7th), **1 hour** (8th), and **24 hours** (9th+).
+- Other records remain usable while one record is locked out. Entering the correct PIN after the cooldown expires clears the failure counter. Corrupt lockout state files or backwards system-clock jumps fail closed.
+
+### Issuing-CA Certificate Revocation Checks
+When you unlock the vault (or change certificate selections in **Settings**), Vaultee runs a background check against any embedded CA revocation URL (CRL Distribution Point or OCSP AIA) on your selected Encryption, Signing, and Recovery certificates via Windows `X509Chain` without blocking the UI:
+- If the issuing CA confirms a selected certificate is **revoked**, Vaultee warns you every time you try to add or edit an entry (or enroll/reseal onto that certificate) and blocks writing with it.
+- Reading, searching, viewing, copying existing passwords, and migrating to a non-revoked replacement certificate (**Settings** → **File → Renew record encryption…** / **Enroll selected signing certificate…**) remain available so you are never locked out of your existing vault.
+- Saves, renewals, rotation, signer enrollment and exports wait for their relevant revocation checks. Retry when the checks finish. A completed offline or unavailable check permits local work. Confirmed revocations remain enforced until Vaultee exits, including across a session lock or certificate refresh.
 
 ---
 
@@ -245,6 +264,8 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 | `%LOCALAPPDATA%\Vaultee\vault.vlt` | Active DPAPI-protected local vault file. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.previous` | Automatic previous snapshot retained on atomic saves. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-*` | Encrypted pre-import backup created automatically before any vault import replaces the active vault. |
+| `%LOCALAPPDATA%\Vaultee\pin-lockout.dat` | DPAPI-protected per-record PIN failure counter and cooldown lockout state (hashed record keys only; excluded from `.vaultee` exports). |
+| `%LOCALAPPDATA%\Vaultee\pin-lockout.dat.initialized` | Marks a profile that has initialized retry state. Keep it with the protected retry file. |
 | `%LOCALAPPDATA%\Vaultee\local-settings.json` | Local preferences (selected certificate thumbprints, cache/lock/age/reveal timeouts, startup toggle). Contains no secrets. |
 
 > **Important**: `vault.vlt` is bound to your current Windows user profile via DPAPI. Copying `vault.vlt` directly to another computer or Windows account will not work—always use **File → Export encrypted vault…** and **File → Import encrypted vault…** to back up or transfer your vault.
@@ -252,7 +273,7 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 ### Transferring a Vault to Another Computer
 Remote account adoption, server sync, and legacy data migration are not part of Vaultee (any old client data from legacy installations is left untouched and is not automatically migrated). To move a vault to another Windows PC:
 1. Export an encrypted `.vaultee` archive from the source PC (**File → Export encrypted vault…**), and keep the matching encryption/recovery card, record PINs, and 12-word recovery phrase separately.
-2. Install Vaultee on the destination PC, ensure the source's trusted signing certificate and matching encryption/recovery card are available in Windows, and select them in **Settings**.
+2. Install Vaultee on the destination PC and select the matching encryption or recovery card. Keep a verified copy of the source's public signing certificate available for the import picker.
 3. Import the `.vaultee` file (**File → Import encrypted vault…**) and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
 
 ### Backup Integrity & Damage Recovery
@@ -279,6 +300,8 @@ Remote account adoption, server sync, and legacy data migration are not part of 
 - Per-record field limits: **4 KiB** for names, URLs, and usernames; **16 KiB** for passwords; **64 KiB** for notes.
 
 ### Transfer Envelope Version 1 (`.vaultee`)
+
+Primary and recovery recipients must each use a supported 2048–4096-bit RSA key. An unsupported recipient stops export before the destination file is replaced.
 All binary integers are little-endian except the frame nonce counter and frame AAD integers, which are big-endian. Binary lengths are signed 32-bit integers (`i32`) and are bounds-checked before allocation.
 
 1. **Header (in order)**:

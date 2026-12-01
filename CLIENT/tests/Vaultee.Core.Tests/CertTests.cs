@@ -8,6 +8,7 @@ public static class CertTests
 {
     public static void Register()
     {
+        TestRunner.Add("certs/public-loader-rejects-private-key-bundle", PublicCertificateLoader);
         TestRunner.Add("certs/auth-candidate", AuthCandidate);
         TestRunner.Add("certs/auth-rejects", AuthRejects);
         TestRunner.Add("certs/encryption-candidate", EncryptionCandidate);
@@ -15,15 +16,17 @@ public static class CertTests
         TestRunner.Add("certs/san-emails", SanEmails);
         TestRunner.Add("certs/thumbprint-lookup", ThumbprintLookup);
         TestRunner.Add("certs/oaep-test", OaepTest);
+        TestRunner.Add("certs/revocation-classification-and-endpoint-detection", RevocationClassificationAndEndpoints);
+        TestRunner.Add("certs/private-key-protection-inspection", PrivateKeyProtectionInspection);
     }
 
     private static X509Certificate2 MakeCert(
         string[] emails,
         bool clientEku,
         X509KeyUsageFlags? keyUsage = null,
-        bool rsa = true)
+        bool rsa = true, int rsaBits = 2048)
     {
-        using var rsaKey = rsa ? RSA.Create(2048) : null;
+        using var rsaKey = rsa ? RSA.Create(rsaBits) : null;
         using var ecKey = rsa ? null : ECDsa.Create(ECCurve.NamedCurves.nistP256);
         var req = rsa
             ? new CertificateRequest("CN=test", rsaKey!, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1)
@@ -47,6 +50,24 @@ public static class CertTests
             req.CertificateExtensions.Add(san.Build());
         }
         return req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+    }
+
+    private static void PublicCertificateLoader()
+    {
+        using var original = MakeCert(Array.Empty<string>(), clientEku: false);
+        using var publicOnly = CertificateSelector.LoadPublicCertificate(original.RawData);
+        Assert.Equal(original.Thumbprint, publicOnly.Thumbprint);
+        Assert.False(publicOnly.HasPrivateKey, "Public certificate must not contain a private key.");
+
+        byte[] bundle = original.Export(X509ContentType.Pkcs12, "test-fixture");
+        try
+        {
+            Assert.Throws<CryptographicException>(() => CertificateSelector.LoadPublicCertificate(bundle));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(bundle);
+        }
     }
 
     private static void AuthCandidate()
@@ -79,6 +100,8 @@ public static class CertTests
         Assert.False(CertificateSelector.IsEncryptionCandidate(signOnly), "Sign-only cert accepted.");
         using var ec = MakeCert(Array.Empty<string>(), clientEku: false, rsa: false);
         Assert.False(CertificateSelector.IsEncryptionCandidate(ec), "EC cert accepted.");
+        using var weak = MakeCert(Array.Empty<string>(), clientEku: false, rsaBits: 1024);
+        Assert.False(CertificateSelector.IsEncryptionCandidate(weak), "Unsupported wrapping key offered for selection.");
     }
 
     private static void SanEmails()
@@ -105,5 +128,45 @@ public static class CertTests
         Assert.True(CertificateSelector.TestRsaOaepSha256(good), "OAEP round-trip failed.");
         using var ec = MakeCert(Array.Empty<string>(), clientEku: false, rsa: false);
         Assert.False(CertificateSelector.TestRsaOaepSha256(ec), "EC cert passed RSA test.");
+    }
+
+    private static void RevocationClassificationAndEndpoints()
+    {
+        using var selfSigned = MakeCert(Array.Empty<string>(), clientEku: false);
+        Assert.False(CertificateSelector.HasRevocationEndpoint(selfSigned), "Plain self-signed cert should have no CDP/AIA.");
+        Assert.Equal(CertificateSelector.RevocationStatus.Unavailable, CertificateSelector.CheckRevocation(selfSigned));
+
+        using var rsa = RSA.Create(2048);
+        var req = new CertificateRequest("CN=cdp-test", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        req.CertificateExtensions.Add(new X509Extension(new Oid(CertificateSelector.CrlDistributionPointsOid), new byte[] { 0x30, 0x00 }, critical: false));
+        using var withCdp = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(30));
+        Assert.True(CertificateSelector.HasRevocationEndpoint(withCdp), "CDP extension should be detected.");
+
+        Assert.Equal(CertificateSelector.RevocationStatus.Good,
+            CertificateSelector.ClassifyChainStatuses(Array.Empty<X509ChainStatusFlags>()));
+        Assert.Equal(CertificateSelector.RevocationStatus.Unavailable,
+            CertificateSelector.ClassifyChainStatuses(new[] { X509ChainStatusFlags.OfflineRevocation }));
+        Assert.Equal(CertificateSelector.RevocationStatus.Unavailable,
+            CertificateSelector.ClassifyChainStatuses(new[] { X509ChainStatusFlags.RevocationStatusUnknown }));
+        Assert.Equal(CertificateSelector.RevocationStatus.Revoked,
+            CertificateSelector.ClassifyChainStatuses(new[] { X509ChainStatusFlags.RevocationStatusUnknown, X509ChainStatusFlags.Revoked }));
+    }
+
+    private static void PrivateKeyProtectionInspection()
+    {
+        using var softwareCert = MakeCert(Array.Empty<string>(), clientEku: false);
+        var info = CertificateSelector.InspectPrivateKeyProtection(softwareCert);
+        Assert.False(info.IsHardwareBacked, "Ephemeral software cert must not be reported as hardware-backed.");
+        Assert.True(info.IsExportable, "Ephemeral software cert should be detected as exportable.");
+        Assert.True(info.IsSoftwareExportable, "Software exportable cert must flag IsSoftwareExportable.");
+
+        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: true, isExportable: false).IsSoftwareExportable,
+            "Hardware-backed non-exportable key must not warn.");
+        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: true, isExportable: true).IsSoftwareExportable,
+            "Hardware-backed key must not warn as software.");
+        Assert.False(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: false, isExportable: false).IsSoftwareExportable,
+            "Non-exportable key must not flag IsSoftwareExportable.");
+        Assert.True(CertificateSelector.ClassifyKeyProtection(isHardwareBacked: false, isExportable: true).IsSoftwareExportable,
+            "Software exportable key must warn.");
     }
 }

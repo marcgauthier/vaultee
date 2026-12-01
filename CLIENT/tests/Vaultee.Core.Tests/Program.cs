@@ -14,4 +14,5 @@ LocalVaultTests.Register();
 MalformedArchiveTests.Register();
 OwnershipTests.Register();
 PasswordAgeReportTests.Register();
+PinLockoutTests.Register();
 return await TestRunner.RunAsync();

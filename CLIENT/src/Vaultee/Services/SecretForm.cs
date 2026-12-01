@@ -5,6 +5,7 @@ namespace Vaultee.Services;
 public class SecretForm : Form
 {
     private CancellationTokenRegistration _registration;
+    internal virtual CancellationToken DialogLifetime => SessionSecurity.OperationToken;
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -17,8 +18,8 @@ public class SecretForm : Form
     }
     protected override void OnLoad(EventArgs e)
     {
-        SessionSecurity.RequireUnlocked();
-        var token = SessionSecurity.OperationToken;
+        var token = DialogLifetime;
+        token.ThrowIfCancellationRequested();
         _registration = token.Register(() => { try { if (IsHandleCreated && !IsDisposed) BeginInvoke(new Action(() => { ClearSecretControls(); DialogResult = DialogResult.Cancel; Close(); })); } catch (InvalidOperationException) { } });
         base.OnLoad(e);
     }

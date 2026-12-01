@@ -1,3 +1,5 @@
+using System.Security.Cryptography.X509Certificates;
+using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 
@@ -5,6 +7,7 @@ namespace Vaultee.Forms;
 internal interface IVaultImportDialogs
 {
     string? SelectFile(Form owner);
+    X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner);
     SecretBuffer? ReadPhrase(Form owner);
     bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate);
 }
@@ -20,9 +23,40 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
         return file.ShowDialog(owner) == DialogResult.OK ? file.FileName : null;
     }
 
-    public SecretBuffer? ReadPhrase(Form owner)
+    public SecretBuffer? ReadPhrase(Form owner) => ReadPhrase(owner, null, false);
+
+    public X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner)
     {
-        using var phrase = new VaultMasterEntryForm();
+        if (selectedSigner is not null)
+        {
+            var choice = MessageBox.Show(owner,
+                "Use the currently selected signing certificate to verify this archive? Choose No to browse for the independently trusted source certificate.",
+                "Choose archive signing certificate", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2);
+            if (choice == DialogResult.Cancel)
+                return null;
+            if (choice == DialogResult.Yes)
+                return new X509Certificate2(selectedSigner);
+        }
+
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Select the independently trusted source signing certificate",
+            Filter = "Public certificates (*.cer)|*.cer",
+            CheckFileExists = true
+        };
+        if (dialog.ShowDialog(owner) != DialogResult.OK)
+            return null;
+        using var file = new FileStream(dialog.FileName, FileMode.Open, FileAccess.Read, FileShare.Read);
+        if (file.Length is < 1 or > 65536)
+            throw new InvalidDataException("Invalid source certificate size.");
+        var bytes = new byte[(int)file.Length];
+        file.ReadExactly(bytes);
+        return CertificateSelector.LoadPublicCertificate(bytes);
+    }
+
+    internal static SecretBuffer? ReadPhrase(Form owner, CancellationToken? unlockAttempt, bool authorizeRecovery)
+    {
+        using var phrase = new VaultMasterEntryForm(unlockAttempt, authorizeRecovery);
         if (phrase.ShowDialog(owner) != DialogResult.OK)
             return null;
         var result = phrase.Result;

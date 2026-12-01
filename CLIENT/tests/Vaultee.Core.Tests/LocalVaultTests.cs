@@ -12,6 +12,7 @@ public static class LocalVaultTests
         TestRunner.Add("local-vault/publication-failures", PublicationFailures);
         TestRunner.Add("local-vault/framed-record-and-recovery-roundtrip", FramedTransfer);
         TestRunner.Add("local-vault/export-import-and-tamper", Transfer);
+        TestRunner.Add("local-vault/archive-rsa-bounds-for-both-recipients", ArchiveRecipientSizes);
         TestRunner.Add("local-vault/failed-validation-preserves-live", InvalidSave);
     }
 
@@ -79,6 +80,27 @@ public static class LocalVaultTests
         {
             Directory.Delete(dir, true);
         }
+    }
+
+    private static void ArchiveRecipientSizes()
+    {
+        var dir = Dir();
+        try
+        {
+            using var key = RSA.Create(2048);
+            using var recovery = RSA.Create(4096);
+            using var unsupported = RSA.Create(1024);
+            var vault = Sample(key, new byte[16]);
+            string path = Path.Combine(dir, "backup.vaultee");
+            VaultTransfer.Export(path, vault, key, key, recovery);
+            var original = File.ReadAllBytes(path);
+            Assert.Equal(vault.Identity.VaultId, VaultTransfer.Read(path, recovery, key).Identity.VaultId);
+            Assert.Throws<VaultVerifyException>(() => VaultTransfer.Export(path, vault, unsupported, key, recovery));
+            Assert.Throws<VaultVerifyException>(() => VaultTransfer.Export(path, vault, key, key, unsupported));
+            Assert.False(VaultSignatures.IsSupportedRsaSize(4104), "Oversized recipient accepted.");
+            Assert.True(original.SequenceEqual(File.ReadAllBytes(path)), "Invalid recipient replaced a usable backup.");
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     private static void Transfer()

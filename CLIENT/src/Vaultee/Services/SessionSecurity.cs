@@ -10,6 +10,7 @@ internal static class SessionSecurity
     private static bool _locked;
     private static long _generation;
     private static CancellationTokenSource _lifetime = new();
+    private static CancellationTokenSource? _unlockAttempt;
     private static SynchronizationContext? _ui;
     public static event EventHandler? Locked;
     internal static event EventHandler? Unlocked;
@@ -28,7 +29,21 @@ internal static class SessionSecurity
             or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect)
             Lock();
     }
-    public static Vaultee.Core.Crypto.SecretActionContext BeginOperation() => new(OperationToken);
+    public static Vaultee.Core.Crypto.SecretActionContext BeginOperation(Action<Action>? authorizePublication = null)
+    {
+        var token = OperationToken;
+        return new(token, publication =>
+        {
+            lock (Gate)
+            {
+                token.ThrowIfCancellationRequested();
+                if (authorizePublication is null)
+                    publication();
+                else
+                    authorizePublication(publication);
+            }
+        });
+    }
     public static CancellationToken OperationToken
     {
         get
@@ -53,6 +68,7 @@ internal static class SessionSecurity
         lock (Gate)
         {
             _generation++;
+            _unlockAttempt?.Cancel();
             if (_locked)
                 return;
             _locked = true;
@@ -60,25 +76,39 @@ internal static class SessionSecurity
         }
         _ui?.Post(_ => Locked?.Invoke(null, EventArgs.Empty), null);
     }
-    public static void Unlock(Action verifyCertificates)
+    public static void Unlock(Action verifyCertificates) => Unlock(_ => verifyCertificates());
+
+    public static void Unlock(Action<CancellationToken> verifyCertificates)
     {
         long generation;
-        lock (Gate)
-            generation = _generation;
-        if (!DesktopAvailable())
-            throw new InvalidOperationException("Windows session is locked or unavailable.");
-        verifyCertificates();
+        using var attempt = new CancellationTokenSource();
         lock (Gate)
         {
-            if (generation != _generation || !DesktopAvailable())
-                throw new InvalidOperationException("Session changed during unlock. Try again.");
-
-            if (_locked)
+            if (_unlockAttempt is not null)
+                throw new InvalidOperationException("An unlock is already in progress.");
+            generation = _generation;
+            _unlockAttempt = attempt;
+        }
+        try
+        {
+            if (!DesktopAvailable())
+                throw new InvalidOperationException("Windows session is locked or unavailable.");
+            verifyCertificates(attempt.Token);
+            lock (Gate)
             {
-                _lifetime.Dispose();
-                _lifetime = new();
-                _locked = false;
+                if (generation != _generation || !DesktopAvailable())
+                    throw new InvalidOperationException("Session changed during unlock. Try again.");
+                if (_locked)
+                {
+                    _lifetime.Dispose();
+                    _lifetime = new();
+                    _locked = false;
+                }
             }
+        }
+        finally
+        {
+            lock (Gate) _unlockAttempt = null;
         }
         Unlocked?.Invoke(null, EventArgs.Empty);
     }

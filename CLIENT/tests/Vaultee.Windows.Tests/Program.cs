@@ -27,6 +27,7 @@ internal static class Program
         UiWorkflowTests.Register();
         HardwareTests.Register();
         DeploymentAndIdleTests.Register();
+        SecurityControlsTests.Register();
         TestRunner.Add("windows/dpapi-protect-roundtrip", DpapiRoundtrip);
         TestRunner.Add("windows/session-lock-cancels-operation", SessionCancellation);
         TestRunner.Add("windows/session-failed-unlock-stays-locked", FailedUnlock);

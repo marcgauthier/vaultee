@@ -14,7 +14,7 @@ internal static class RecoveryTransferTests
         TestRunner.Add("recovery-transfer/lost-card-recover-renew-export-import", LostCardReplacement);
         TestRunner.Add("recovery-transfer/secure-notes-and-distinct-pins-roundtrip", NotesAndPins);
         TestRunner.Add("recovery-transfer/missing-recovery-blocks-renewal-preserves-vault", MissingRecovery);
-        TestRunner.Add("known-gap/ca-revoked-certificate-still-accepted", CaRevocationCharacterization);
+        TestRunner.Add("recovery-transfer/untrusted-local-crl-offline-policy", CaRevocationCharacterization);
     }
 
     private static void AssertNote(WorkflowTests.Fixture f, string id)
@@ -42,7 +42,7 @@ internal static class RecoveryTransferTests
         source.Select(replacement, replacementSigner, recovery);
         Assert.Equal("synthetic-password", source.Password(password));
         AssertNote(source, note);
-        source.Controller.EnrollSelectedSigner();
+        source.Controller.EnrollSelectedSigner(() => VaultMnemonic.ToEntropy(source.Phrase));
         source.Controller.ResealAll(false);
         foreach (var record in source.Controller.Store.Load().Records)
         {
@@ -109,8 +109,8 @@ internal static class RecoveryTransferTests
         f.Unchanged(before);
     }
 
-    // Characterization, NOT a passing revocation-enforcement/security requirement.
-    // A local CA signs an actual CRL listing the leaf; the app currently never consults it.
+    // The signed file-URL CRL comes from an isolated, untrusted test CA.
+    // Windows cannot confirm its revocation and the completed offline policy applies.
     private static void CaRevocationCharacterization()
     {
         using var f = new WorkflowTests.Fixture();
@@ -160,11 +160,13 @@ internal static class RecoveryTransferTests
         var serial = entry.ReadIntegerBytes();
         Assert.Equal(new BigInteger(leaf.GetSerialNumber(), true, false), new BigInteger(serial.Span, true, true));
         f.Select(leaf, f.Sign);
+        f.Controller.ActiveRevocationCheckTask.GetAwaiter().GetResult();
         Assert.True(f.Controller.CertificatesReady, "Characterization changed: revoked leaf rejected.");
         var id = f.Add("revoked-encryption-key");
         Assert.Equal("synthetic-password", f.Password(id));
         f.Export();
         f.Select(leaf, leaf);
+        f.Controller.ActiveRevocationCheckTask.GetAwaiter().GetResult();
         f.Controller.EnrollSelectedSigner();
         f.Add("revoked-signing-key");
         f.Export("revoked-signer.vaultee");

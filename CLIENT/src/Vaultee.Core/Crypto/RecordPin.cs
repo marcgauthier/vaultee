@@ -133,29 +133,7 @@ public static class RecordPin
     // unverifiable: each guess needs 128 unknown bits, not 20.
     private static SecretBuffer DeriveVaultPbkdf2(SecretBuffer cardKey, ReadOnlySpan<byte> pinUtf8, SecretBuffer vaultMaster)
     {
-        byte[] password = pinUtf8.ToArray();
-        byte[] salt = new byte[cardKey.Length + vaultMaster.Length + VaultSaltDomain.Length];
-        cardKey.Span.CopyTo(salt);
-        vaultMaster.Span.CopyTo(salt.AsSpan(cardKey.Length));
-        VaultSaltDomain.CopyTo(salt, cardKey.Length + vaultMaster.Length);
-        try
-        {
-            using var kdf = new Rfc2898DeriveBytes(password, salt, Pbkdf2IterationsV1, HashAlgorithmName.SHA256);
-            byte[] derived = kdf.GetBytes(Pwv2Constants.AesKeySize);
-            try
-            {
-                return SecretBuffer.Copy(derived);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(derived);
-            }
-        }
-        finally
-        {
-            CryptographicOperations.ZeroMemory(password);
-            CryptographicOperations.ZeroMemory(salt);
-        }
+        return DerivePbkdf2(cardKey, pinUtf8, vaultMaster.Span, VaultSaltDomain);
     }
 
     // Current construction: PBKDF2-HMAC-SHA256 over the PIN with the
@@ -163,28 +141,25 @@ public static class RecordPin
     // the cost to this seal: precomputation across records or PINs
     // buys nothing.
     private static SecretBuffer DerivePbkdf2(SecretBuffer cardKey, ReadOnlySpan<byte> pinUtf8)
+        => DerivePbkdf2(cardKey, pinUtf8, ReadOnlySpan<byte>.Empty, PinSaltDomain);
+
+    private static SecretBuffer DerivePbkdf2(SecretBuffer cardKey, ReadOnlySpan<byte> pinUtf8,
+        ReadOnlySpan<byte> vaultMaster, ReadOnlySpan<byte> domain)
     {
-        byte[] password = pinUtf8.ToArray();
-        byte[] salt = new byte[cardKey.Length + PinSaltDomain.Length];
-        cardKey.Span.CopyTo(salt);
-        PinSaltDomain.CopyTo(salt, cardKey.Length);
+        using var salt = new SecretBuffer(cardKey.Length + vaultMaster.Length + domain.Length);
+        cardKey.Span.CopyTo(salt.Span);
+        vaultMaster.CopyTo(salt.Span[cardKey.Length..]);
+        domain.CopyTo(salt.Span[(cardKey.Length + vaultMaster.Length)..]);
+        var derived = new SecretBuffer(Pwv2Constants.AesKeySize);
         try
         {
-            using var kdf = new Rfc2898DeriveBytes(password, salt, Pbkdf2IterationsV1, HashAlgorithmName.SHA256);
-            byte[] derived = kdf.GetBytes(Pwv2Constants.AesKeySize);
-            try
-            {
-                return SecretBuffer.Copy(derived);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(derived);
-            }
+            Rfc2898DeriveBytes.Pbkdf2(pinUtf8, salt.Span, derived.Span, Pbkdf2IterationsV1, HashAlgorithmName.SHA256);
+            return derived;
         }
-        finally
+        catch
         {
-            CryptographicOperations.ZeroMemory(password);
-            CryptographicOperations.ZeroMemory(salt);
+            derived.Dispose();
+            throw;
         }
     }
 }

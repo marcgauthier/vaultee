@@ -1,12 +1,15 @@
 <p align="center">
-  <img src="vaultee.jpg" alt="Vaultee" width="520" />
+  <img src="images/vaultee.jpg" alt="Vaultee" width="520" />
 </p>
 
 # Vaultee
 
-Vaultee is a standalone Windows password and secure-note vault built with .NET 8 Windows Forms. No service, server account, network connection, or automatic synchronization is required. There are no external packages.
+Vaultee is a standalone Windows password and secure-note vault built with Windows Forms. Builds are available for .NET 8 and .NET 10. No service, server account, network connection, or automatic synchronization is required.
 
-The Windows client uses .NET 8, Windows Forms and Windows OS APIs only. There are no PackageReference entries, NuGet dependencies.
+- **[Download Vaultee for Windows (.NET 10 & .NET 8, x64 & ARM64)](docs/DOWNLOAD.md)**
+- **[User Manual & Format Reference](docs/MANUAL.md)** · **[Security Architecture](docs/SECURITY.md)** · **[Security Controls](docs/CONTROLS.md)**
+
+The Windows client uses .NET, Windows Forms and Windows OS APIs. It has no NuGet package dependencies.
 
 Windows integrations include current-user DPAPI, smart-card certificate providers, clipboard controls, capture exclusion, session events and native locked memory. The smart-card provider and .NET Desktop Runtime are installed separately on the destination Windows computer.
 
@@ -24,11 +27,11 @@ Saves flush a unique temporary file on the same volume before atomic replacement
 ## Start and transfer
 
 1. Run `Vaultee.exe /install` to install Vaultee for the current Windows user into `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe` (with a Start Menu shortcut, Installed Apps entry, and optional launch-at-Windows-login prompt; vault data remains in `%LOCALAPPDATA%\Vaultee`). Run `Vaultee.exe /uninstall` to remove the per-user installation while preserving vault data.
-2. Run the application on Windows with the .NET 8 Desktop Runtime and supported smart-card provider installed.
+2. Run the application on Windows with the Desktop Runtime that matches the build and a supported smart-card provider installed.
 2. Select encryption and signing certificates, then choose **Create vault** or **Import vault**. New-vault setup tests card decryption and signing. Store the displayed recovery phrase safely.
-3. Add passwords or secure notes from **Items**. All saves and deletes work locally.
+3. On later launches, unlock with the vault's enrolled signing key. If it is lost, the local recovery procedure uses your current phrase and an encryption or recovery card. Add passwords or secure notes from **Items**. All saves and deletes work locally.
 4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup.
-5. On the destination PC, select the source's trusted signing certificate and the matching encryption/recovery card. Import the file and enter the source vault's recovery phrase. Opening individual records still requires their original card/recovery key and record PIN.
+5. On the destination PC, select the matching encryption or recovery card and use the source's independently trusted public signing certificate in the import picker. Import the file and enter the source vault's recovery phrase. Opening individual records still requires their original card/recovery key and record PIN.
 
 Imports validate the signed archive and every record before confirmation. Import replaces the current vault, rather than merging it. Existing data is backed up before replacement; a backup failure prevents replacement. No private keys, PINs, or vault-master entropy are exported. Copying the DPAPI-bound active file to another Windows profile is not a transfer method.
 
@@ -38,7 +41,7 @@ This release supports fresh vaults and its new export format only. Old credentia
 
 ## Build and validation
 
-Run `build.bat` on Windows to publish the Release single-file application into `build\Vaultee.exe`. The script requires the .NET SDK, works from any current directory, and returns a nonzero exit code on failure. The output is a framework-dependent single-file executable requiring only the .NET 8 Desktop Runtime, with no separate `.dll` files in `build`. Use `build.bat --no-restore` when a successful restore is already cached and network access is unavailable. Close a running copy of Vaultee before rebuilding. For signed distribution, follow the [deployment guide](CLIENT/deployment/README.md).
+Run `build.bat` on Windows for the .NET 8 build (`build\Vaultee.exe`), `build.bat --net10` for the .NET 10 build, `build.bat --all` to publish all four binaries (`.NET 8` and `.NET 10` for both `win-x64` and `win-arm64`) into `build\`, or `build.bat --all --sign` to build and sign all four binaries with Microsoft Azure Artifact Signing via [Publish-Signed.ps1](CLIENT/deployment/Publish-Signed.ps1). Use `--no-restore` once the chosen target has been restored. Close a running copy before rebuilding. For signed distribution, follow the [deployment guide](CLIENT/deployment/README.md).
 
 From the repository root:
 
@@ -48,13 +51,15 @@ dotnet run --project CLIENT/tests/Vaultee.Core.Tests -c Release
 dotnet run --project CLIENT/tests/Vaultee.Windows.Tests -c Release
 ```
 
+These commands use .NET 8 by default. Add `-p:VaulteeTargetFramework=net10.0` to build or test the .NET 10 target.
+
 Use `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` only on a test desktop: clipboard tests replace clipboard contents. When NuGet's audit service is unreachable, restore/build this package-free solution with `-p:NuGetAudit=false --ignore-failed-sources`; this does not change application security checks.
 
-Implementation validation on 2026-11-30: Release solution build passed with zero warnings/errors. Fifty new tests cover controller workflows, import confirmation/cancellation, interactive WinForms behavior, optional real cards and startup integration. The expanded Windows run had 58 passes, three opt-in skips (two hardware, one real login registry test), and one DPAPI failure (Win32 error 2). All 47 new software/controller/UI cases passed, including the real 30-second clipboard expiry check in the retained suite. The last Core run had 73 passes and four failures caused by Windows refusing locked-memory allocations. Neither failure is suppressed or treated as a pass. Real smart-card and real cross-account/computer DPAPI behavior still require the hardware/manual checks in the test guide. Tests also found and fixed disabled PIN caching, tray teardown and clipboard sequence timing; production memory locking, DPAPI and record verification remain mandatory.
+The v1.0 .NET 10 Release build passed with zero warnings or errors. Core passed 130 tests and the interactive Windows suite passed 105, including clipboard expiry and the current-user DPAPI round trip. Two real-card cases and the login registry integration were skipped. The independent current-user DPAPI probes passed. Physical lost-card recovery, cross-profile isolation and verification of the Authenticode-signed release remain pending.
 
 Detailed test coverage, group filters, hardware configuration and manual acceptance steps are in [tests/README.md](CLIENT/tests/README.md).
 
-See the [user manual & format reference](docs/MANUAL.md), [security controls](CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
+See the [download page](docs/DOWNLOAD.md), [user manual & format reference](docs/MANUAL.md), [security architecture](docs/SECURITY.md), [security controls](docs/CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
 
 ## Reporting security vulnerabilities
 

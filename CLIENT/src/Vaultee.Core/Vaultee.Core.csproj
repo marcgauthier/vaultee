@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>$(VaulteeTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
@@ -11,4 +11,4 @@
     <RootNamespace>Vaultee.Core</RootNamespace>
   </PropertyGroup>
 
-<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/VaultTransfer.cs" /></ItemGroup></Project>
+<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/PinLockoutStore.cs;Storage/VaultTransfer.cs" /></ItemGroup></Project>

@@ -1,4 +1,5 @@
 using System.Reflection;
+using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
@@ -21,6 +22,9 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/already-locked-first-show-hides-to-tray", LockedFirstShow);
         TestRunner.Add("ui/stale-lock-notification-does-not-hide-unlocked-window", StaleLock);
         TestRunner.Add("ui/settings-save-certificates-cache-and-startup", Settings);
+        TestRunner.Add("ui/missing-recovery-selection-survives-preference-save", MissingRecoverySelection);
+        TestRunner.Add("ui/secret-text-fields-block-native-copy-and-cut", SecretTextFields);
+        TestRunner.Add("ui/recovery-authorization-while-locked", RecoveryAuthorization);
         TestRunner.Add("ui/first-run-create-and-import-options", FirstRun);
         TestRunner.Add("ui/first-run-create-completes-local-enrollment", FirstRunCreate);
         TestRunner.Add("ui/add-password-through-record-and-pin-dialogs", AddPassword);
@@ -35,6 +39,12 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/listview-context-menu-and-item-unlock", ListContextMenuAndUnlock);
         TestRunner.Add("ui/password-age-report-menu-and-dialog", PasswordAgeReportDialog);
         TestRunner.Add("ui/password-age-tray-alert-warning-and-lock", PasswordAgeTrayAlert);
+        TestRunner.Add("ui/revoked-cert-warns-on-add-and-edit-but-allows-read", RevokedCertWarnsOnAddAndEdit);
+        TestRunner.Add("ui/software-exportable-cert-warns-on-unlock", SoftwareExportableCertWarnsOnUnlock);
+        TestRunner.Add("ui/close-to-tray-on-main-and-unlock-forms", CloseToTrayOnMainAndUnlock);
+        TestRunner.Add("ui/unlock-form-refresh-and-certificate-persistence", UnlockFormRefreshAndPersistence);
+        TestRunner.Add("ui/about-and-install-forms-behavior", AboutAndInstallFormsBehavior);
+        TestRunner.Add("ui/pin-lockout-warning-shown-in-main-form", PinLockoutWarningInMainForm);
     }
 
     private sealed class Dialogs : IVaultImportDialogs
@@ -45,6 +55,9 @@ internal static class UiWorkflowTests
         internal int Confirmations;
         internal SecretBuffer? IssuedPhrase;
         public string? SelectFile(Form owner) => File;
+        public System.Security.Cryptography.X509Certificates.X509Certificate2? SelectSigner(Form owner,
+            System.Security.Cryptography.X509Certificates.X509Certificate2? selectedSigner) =>
+            selectedSigner is null ? null : new(selectedSigner);
         public SecretBuffer? ReadPhrase(Form owner) => IssuedPhrase = Phrase is null ? null : VaultMnemonic.ToEntropy(Phrase);
         public bool ConfirmReplacement(Form owner, LocalVaultSnapshot snapshot)
         {
@@ -349,6 +362,7 @@ internal static class UiWorkflowTests
         using var fixture = new WorkflowTests.Fixture();
         fixture.Add("synthetic entry");
         using var main = new MainForm(fixture.Controller);
+        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         Show(main);
         var fileMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "File");
         var fileUnlock = fileMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Unlock");
@@ -458,6 +472,7 @@ internal static class UiWorkflowTests
         SessionSecurity.Lock();
         using (var main = new MainForm(fixture.Controller, showLoginOnStart: true))
         {
+            main.SoftwareCertificateWarningHandler = (_, _, _) => { };
             try
             {
                 Show(main);
@@ -483,6 +498,89 @@ internal static class UiWorkflowTests
         SessionSecurity.Unlock(() => { }); // notification is still queued
         Application.DoEvents();
         Assert.True(main.Visible && !SessionSecurity.IsLocked, "Stale lock notification must not hide a new session.");
+    }
+
+    private static void RecoveryAuthorization()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        f.Select(f.Enc, f.Certificate("replacement-signer"));
+        using var owner = new Form();
+        SessionSecurity.Lock();
+        try
+        {
+            foreach (bool interrupt in new[] { true, false })
+            {
+                Assert.Throws<InvalidOperationException>(() => f.Controller.ListRecords());
+                Assert.Throws<InvalidOperationException>(() => f.Controller.RecoveryPhrase());
+                bool lockedAtPrompt = false;
+                using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+                timer.Tick += (_, _) =>
+                {
+                    var form = Application.OpenForms.OfType<VaultMasterEntryForm>().FirstOrDefault();
+                    if (form is null) return;
+                    timer.Stop();
+                    lockedAtPrompt = SessionSecurity.IsLocked;
+                    Controls(form).OfType<TextBox>().Single().Text = f.Phrase;
+                    if (interrupt) SessionSecurity.Lock();
+                    else Controls(form).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+                };
+                timer.Start();
+                void Unlock() => SessionSecurity.Unlock(token =>
+                    f.Controller.VerifyUnlock(() => VaultImportDialogs.ReadPhrase(owner, token, true)));
+                if (interrupt)
+                    Assert.Throws<OperationCanceledException>(Unlock);
+                else
+                    Unlock();
+                Assert.True(lockedAtPrompt, "Vault unlocked before recovery authorization.");
+                Assert.Equal(interrupt, SessionSecurity.IsLocked);
+            }
+        }
+        finally { SessionSecurity.Unlock(() => { }); Application.DoEvents(); }
+    }
+
+    private static void MissingRecoverySelection()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string missing = new string('A', 40);
+        f.Controller.Settings.RecoveryThumbprint = missing;
+        using var settings = new SettingsForm(f.Controller, _ => { });
+        Show(settings);
+        var recovery = Controls(settings).OfType<ComboBox>().Single(c => c.AccessibleName == "Recovery (optional)");
+        Assert.Contains(recovery.Text, "unavailable");
+        Controls(settings).OfType<Button>().Single(b => b.Text == "Save").PerformClick();
+        Assert.Equal(missing, AppSettings.Load(Path.Combine(f.DirectoryPath, "local-settings.json")).RecoveryThumbprint);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
+    private static void SecretTextFields()
+    {
+        Interactive();
+        using var clipboard = new ClipboardService();
+        using var record = new RecordDialog(RecordMode.Add, null, clipboard, 24);
+        using var generator = new GenerateDialog(clipboard, 24);
+        using var recovery = new VaultMasterEntryForm();
+        using var pin = new PinDialog(PinDialogMode.Create, "synthetic");
+        foreach (var dialog in new Form[] { record, generator, recovery, pin })
+        {
+            var fields = Controls(dialog).OfType<TextBox>().Where(field => field.Parent is not UpDownBase).ToList();
+            Assert.True(fields.Count > 0, "Secret dialog has no text field.");
+            foreach (var field in fields)
+            {
+                Assert.True(field is SecretTextBox && !field.ShortcutsEnabled, "Unprotected secret text field.");
+                field.Text = "synthetic";
+                field.SelectAll();
+                uint sequence = GetClipboardSequenceNumber();
+                field.Copy();
+                field.Cut();
+                Assert.Equal(sequence, GetClipboardSequenceNumber(), "Native edit command published clipboard data.");
+                Assert.Equal("synthetic", field.Text);
+            }
+        }
     }
 
     private static void Settings()
@@ -917,6 +1015,7 @@ internal static class UiWorkflowTests
         SaveWithAge("secret-old-corp", 45);
         SaveWithAge("secret-soon-mail", 27);
         using var main = new MainForm(fixture.Controller);
+        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
         try
         {
             // Keep initial Shown from using DateTimeOffset.UtcNow by locking briefly or testing CheckPasswordAgeAlert directly.
@@ -990,5 +1089,252 @@ internal static class UiWorkflowTests
             SessionSecurity.Unlock(() => { });
             Application.DoEvents();
         }
+    }
+
+    private static void RevokedCertWarnsOnAddAndEdit()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add("Corporate Mail");
+        f.Controller.RevocationChecker = cert =>
+            cert.Thumbprint == f.Enc.Thumbprint
+                ? CertificateSelector.RevocationStatus.Revoked
+                : CertificateSelector.RevocationStatus.Good;
+        f.Controller.ReloadCertificates();
+        Assert.True(f.Controller.ActiveRevocationCheckTask.Wait(5000), "Background revocation check timed out.");
+
+        using var main = new MainForm(f.Controller);
+        var warnings = new List<string>();
+        main.RevocationWarningHandler = (_, msg, _) => warnings.Add(msg);
+        Show(main);
+
+        // User can still see and read their password list.
+        var list = Field<ListView>(main, "list");
+        Assert.Equal(1, list.Items.Count);
+        Assert.Equal("Corporate Mail", list.Items[0].Text);
+        Assert.Equal(0, warnings.Count);
+
+        // Trying to add a password warns EVERY time without opening RecordDialog.
+        var addButton = Controls(main).OfType<Button>().Single(b => b.Text == "Add password");
+        addButton.PerformClick();
+        addButton.PerformClick();
+        Application.DoEvents();
+        Assert.Equal(2, warnings.Count);
+        Assert.True(warnings.All(w => w.Contains("revoked", StringComparison.OrdinalIgnoreCase)), "Warning must explain certificate revocation.");
+        Assert.Equal(1, f.Controller.ListRecords().Count);
+
+        // Selecting the item and choosing Edit warns again without opening RecordDialog.
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+        var itemsMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+        itemsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Edit").PerformClick();
+        Application.DoEvents();
+        Assert.Equal(3, warnings.Count);
+
+        // Copying username/password (read) still works with zero revocation warnings.
+        itemsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Copy username").PerformClick();
+        Application.DoEvents();
+        Assert.Equal("synthetic-user", Clipboard.GetText());
+        Assert.Equal(3, warnings.Count);
+    }
+
+    private static void SoftwareExportableCertWarnsOnUnlock()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Add("Test Account");
+
+        SessionSecurity.Lock();
+        using var main = new MainForm(f.Controller, showLoginOnStart: true);
+        var warnings = new List<string>();
+        main.SoftwareCertificateWarningHandler = (_, msg, _) => warnings.Add(msg);
+        try
+        {
+            Show(main);
+            // 1. Default test certs are software + exportable -> must warn on unlock while still unlocking.
+            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
+            Application.DoEvents();
+            Assert.False(SessionSecurity.IsLocked, "Vault should still unlock after software-cert warning.");
+            Assert.Equal(1, warnings.Count);
+            Assert.True(warnings[0].Contains("software certificate", StringComparison.OrdinalIgnoreCase), "Warning must mention software certificate.");
+            Assert.True(warnings[0].Contains("PKI smart card", StringComparison.OrdinalIgnoreCase), "Warning must recommend hardware-backed PKI card.");
+            Assert.True(warnings[0].Contains("not recommended", StringComparison.OrdinalIgnoreCase), "Warning must state software certificate is not recommended.");
+
+            // 2. Hardware-backed non-exportable certs -> must NOT warn on unlock.
+            SessionSecurity.Lock();
+            Application.DoEvents();
+            f.Controller.KeyProtectionInspector = _ => new CertificateSelector.PrivateKeyProtectionInfo(IsHardwareBacked: true, IsExportable: false);
+            main.RestoreFromTray();
+            Application.DoEvents();
+            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
+            Application.DoEvents();
+            Assert.False(SessionSecurity.IsLocked, "Vault should unlock cleanly with hardware cert.");
+            Assert.Equal(1, warnings.Count);
+
+            // 3. Non-exportable software key -> must NOT warn (warning targets exportable software keys).
+            SessionSecurity.Lock();
+            Application.DoEvents();
+            f.Controller.KeyProtectionInspector = _ => new CertificateSelector.PrivateKeyProtectionInfo(IsHardwareBacked: false, IsExportable: false);
+            main.RestoreFromTray();
+            Application.DoEvents();
+            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
+            Application.DoEvents();
+            Assert.False(SessionSecurity.IsLocked, "Vault should unlock cleanly with non-exportable key.");
+            Assert.Equal(1, warnings.Count);
+        }
+        finally
+        {
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private static void CloseToTrayOnMainAndUnlock()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Add("Entry");
+        using var main = new MainForm(f.Controller);
+        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
+        try
+        {
+            Show(main);
+            var tray = Field<NotifyIcon>(main, "tray");
+            var toggle = tray.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().First();
+            Assert.Equal("Hide", toggle.Text);
+
+            // Closing MainForm with X hides to tray instead of disposing.
+            main.Close();
+            Application.DoEvents();
+            Assert.False(main.IsDisposed, "Closing MainForm must not dispose it.");
+            Assert.False(main.Visible || main.ShowInTaskbar, "Closing MainForm must hide it to the tray.");
+            Assert.Equal("Show", toggle.Text);
+
+            // Lock, restore UnlockForm, then close UnlockForm with X -> hides to tray without disposing.
+            SessionSecurity.Lock();
+            Application.DoEvents();
+            main.RestoreFromTray();
+            Application.DoEvents();
+            Assert.True(main.UnlockWindow.Visible, "UnlockForm should be visible when restored while locked.");
+            main.UnlockWindow.Close();
+            Application.DoEvents();
+            Assert.False(main.UnlockWindow.IsDisposed, "Closing UnlockForm must not dispose it.");
+            Assert.False(main.UnlockWindow.Visible, "Closing UnlockForm must hide it to tray.");
+        }
+        finally
+        {
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private static void UnlockFormRefreshAndPersistence()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Controller.SaveSettings();
+        SessionSecurity.Lock();
+        using var main = new MainForm(f.Controller, showLoginOnStart: true);
+        main.SoftwareCertificateWarningHandler = (_, _, _) => { };
+        try
+        {
+            Show(main);
+            var encCombo = Controls(main.UnlockWindow).OfType<ComboBox>().Single(c => c.Name == "LoginEncCert");
+            int initialCount = encCombo.Items.Count;
+
+            // Add a brand-new encryption certificate after the Login window is already open.
+            var newEnc = f.Certificate("refreshed-enc");
+            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Refresh certificates").PerformClick();
+            Application.DoEvents();
+            Assert.Equal(initialCount + 1, encCombo.Items.Count);
+
+            // Select the newly added certificate and unlock -> thumbprint must persist to local-settings.json.
+            int newIndex = -1;
+            for (int i = 0; i < encCombo.Items.Count; i++)
+            {
+                if (encCombo.Items[i]?.ToString()?.Contains(newEnc.Thumbprint, StringComparison.OrdinalIgnoreCase) == true)
+                {
+                    newIndex = i;
+                    break;
+                }
+            }
+            Assert.True(newIndex > 0, "Refreshed certificate must appear in Encryption dropdown.");
+            encCombo.SelectedIndex = newIndex;
+            Controls(main.UnlockWindow).OfType<Button>().Single(b => b.Text == "Unlock vault").PerformClick();
+            Application.DoEvents();
+
+            Assert.False(SessionSecurity.IsLocked, "Unlock with refreshed certificate must succeed.");
+            var persisted = AppSettings.Load(Path.Combine(f.DirectoryPath, "local-settings.json"));
+            Assert.Equal(newEnc.Thumbprint, persisted.EncThumbprint);
+        }
+        finally
+        {
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+        }
+    }
+
+    private static void AboutAndInstallFormsBehavior()
+    {
+        Interactive();
+        Assert.Equal("https://github.com/marcgauthier/vaultee/blob/main/docs/MANUAL.md", AboutForm.HelpManualUrl);
+
+        using (var about = new AboutForm())
+        {
+            Show(about);
+            var labels = Controls(about).OfType<Label>().Select(l => l.Text).ToList();
+            Assert.True(labels.Any(t => t.Contains("Marc Gauthier 2026", StringComparison.Ordinal)), "AboutForm must show copyright.");
+            Assert.True(labels.Any(t => t.Contains("GNU General Public License", StringComparison.Ordinal)), "AboutForm must mention GNU General Public License.");
+            var link = Controls(about).OfType<LinkLabel>().Single();
+            Assert.Equal("github.com/marcgauthier/vaultee", link.Text);
+        }
+
+        var paths = UserInstaller.DefaultPaths();
+        using (var install = new InstallForm(paths))
+        {
+            Show(install);
+            Assert.False(install.StartWithWindows, "StartWithWindows should default to unchecked.");
+            var cb = Controls(install).OfType<CheckBox>().Single();
+            cb.Checked = true;
+            Assert.True(install.StartWithWindows, "Checking box must enable StartWithWindows.");
+            var okBtn = Controls(install).OfType<Button>().Single(b => b.DialogResult == DialogResult.OK);
+            var cancelBtn = Controls(install).OfType<Button>().Single(b => b.DialogResult == DialogResult.Cancel);
+            Assert.True(okBtn.Visible && cancelBtn.Visible, "Install and Cancel buttons must be visible.");
+        }
+
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        var aboutMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "About");
+        var dropItems = aboutMenu.DropDownItems.OfType<ToolStripMenuItem>().Select(i => i.Text).ToList();
+        Assert.True(dropItems.Contains("License…") && dropItems.Contains("Help"), "About menu must contain License… and Help.");
+    }
+
+    private static void PinLockoutWarningInMainForm()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add("Locked Entry");
+        string vaultId = f.Controller.Store.Load().Identity.VaultId;
+        for (int i = 0; i < 4; i++)
+            f.Controller.PinLockout.RecordFailure(vaultId, id);
+        Assert.Throws<VaultPinLockoutException>(() => f.Controller.PinLockout.RecordFailure(vaultId, id));
+
+        using var main = new MainForm(f.Controller);
+        var lockoutWarnings = new List<string>();
+        main.PinLockoutWarningHandler = (_, msg, _) => lockoutWarnings.Add(msg);
+        Show(main);
+
+        var list = Field<ListView>(main, "list");
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+        var itemsMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+        itemsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "View").PerformClick();
+        Application.DoEvents();
+
+        Assert.Equal(1, lockoutWarnings.Count);
+        Assert.True(lockoutWarnings[0].Contains("temporarily locked", StringComparison.OrdinalIgnoreCase),
+            "MainForm must display the PIN lockout warning message.");
+        Assert.False(Application.OpenForms.OfType<RecordDialog>().Any(), "Locked-out record must not open RecordDialog.");
     }
 }

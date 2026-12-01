@@ -1,20 +1,27 @@
 # Windows client production deployment
 
-The client remains on .NET 8. DPAPI uses Windows APIs directly; no additional NuGet package is used.
-Install supported Windows 11, the .NET 8 Desktop Runtime with current servicing,
-and the Entrust provider/reader drivers. Run the app as a standard user.
+Install supported Windows 11, the Desktop Runtime that matches the selected Vaultee executable,
+and the Entrust provider and reader drivers. Run the app as a standard user.
+The .NET 8 build is available for environments that require compatibility. Microsoft
+ended .NET 8 support on November 10, 2026. Use .NET 10 for deployments that require an
+actively serviced runtime. [Microsoft lifecycle](https://learn.microsoft.com/en-us/lifecycle/products/microsoft-net-and-net-core)
 
-## Signed releases
+## Signed releases (Microsoft Azure Artifact Signing)
 
-Use `Publish-Signed.ps1` on Windows with your dedicated code-signing certificate
-thumbprint and timestamp-server URI. The certificate must have Code Signing
-usage, a usable private key and current validity. Do not put production keys,
-PFX passwords or certificates with private keys in the repository. The script
-publishes a framework-dependent single-file Release executable (`Vaultee.exe`,
-with no loose `.dll` files) in a fresh staging directory, signs it and verifies
-its signature and trusted timestamp. Treat any failure as an incomplete release; do not distribute
-partial output. The release output directory is created only after verification;
-existing releases are never overwritten. Development builds do not require production signing credentials.
+Use `Publish-Signed.ps1` on Windows with **Microsoft Azure Artifact Signing** (`signtool.exe`, Microsoft's `Azure.CodeSigning.Dlib.dll`, and a local `metadata.json` containing `Endpoint`, `CodeSigningAccountName`, and `CertificateProfileName`). Do not commit `metadata.json`, credentials, or private keys to the repository.
+
+Configure environment variables (or pass `-MetadataPath`, `-DlibPath`, and optionally `-SignToolPath`):
+
+```powershell
+$env:VAULTEE_AZURE_SIGNING_METADATA = "C:\secure\vaultee-signing-metadata.json"
+$env:VAULTEE_AZURE_SIGNING_DLIB     = "C:\tools\TrustedSigning\Azure.CodeSigning.Dlib.dll"
+```
+
+Sign in with `az login`, then either:
+- Build and sign all four binaries (`.NET 8` and `.NET 10`, `win-x64` and `win-arm64`) into `build\` via `build.bat --all --sign`, or
+- Publish and sign a single release directory via `.\CLIENT\deployment\Publish-Signed.ps1 -OutputDirectory .\dist\v1.0.0 -Runtime win-x64 -TargetFramework net8.0 -ExpectedVersion 1.0.0` (pass `-TargetFramework net10.0` for .NET 10; choose a new output directory for each release).
+
+The script signs with SHA-256 and timestamps via `http://timestamp.acs.microsoft.com`, then fails closed unless `Get-AuthenticodeSignature` reports `Valid` with a present timestamp certificate. It prints the executable path, version, signer, and SHA-256 of the signed file.
 
 Release startup runs an early, secret-free bootstrap. Unless diagnostics were
 already disabled before runtime startup, it launches a new process with
@@ -86,4 +93,4 @@ Keep the report alongside your release and endpoint acceptance evidence. Hashes 
 
 ## Diagnosing DPAPI error 2
 
-See [DPAPI troubleshooting](DPAPI-TROUBLESHOOTING.md) and run Test-CurrentUserDpapi.ps1 under the intended signed-in Windows account. It independently compares native and Microsoft ProtectedData current-user protection without accessing the vault. The report now retains numeric native DPAPI errors when available. This host still fails native acceptance; generating a report does not close that failure.
+Run the DPAPI diagnostic under the intended signed-in Windows account. It compares native and Microsoft ProtectedData current-user protection without accessing the vault. The report retains numeric native errors when available. Verify isolation between real Windows profiles separately. [DPAPI troubleshooting](DPAPI-TROUBLESHOOTING.md)

@@ -1,0 +1,5 @@
+<Project>
+  <PropertyGroup>
+    <VaulteeTargetFramework Condition="'$(VaulteeTargetFramework)' == ''">net8.0</VaulteeTargetFramework>
+  </PropertyGroup>
+</Project>
