@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="images/vaultee.jpg" alt="Vaultee" width="520" />
+  <img src="images/vaultee_white.jpg" alt="Vaultee" width="520" />
 </p>
 
 # Vaultee — Vault Enterprise Edition
