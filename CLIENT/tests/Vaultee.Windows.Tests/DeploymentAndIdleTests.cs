@@ -83,12 +83,16 @@ internal static class DeploymentAndIdleTests
     {
         Interactive();
         using var fixture = new WorkflowTests.Fixture();
-        var id = fixture.Add();
+        var id = fixture.Add(withMfa: true);
         fixture.Password(id); // populate PIN cache
         using var secret = new Secret();
         using var clipboard = new ClipboardService();
         using var main = new MainForm(fixture.Controller);
-        main.Show(); secret.Show(); Application.DoEvents();
+        using var record = OpenPassword();
+        using var password = new RecordDialog(RecordMode.View, record, clipboard, 24);
+        main.Show(); secret.Show(); password.Show(); Application.DoEvents();
+        var mfaHint = password.Controls.Find("MfaHintAuthenticatorApp", true).OfType<TextBox>().Single();
+        Assert.Equal("work phone", mfaHint.Text);
         clipboard.Copy("synthetic idle clipboard");
         var token = SessionSecurity.OperationToken;
         long now = 0;
@@ -103,8 +107,11 @@ internal static class DeploymentAndIdleTests
             Assert.False(main.Visible, "Idle lock must hide the main window to the tray.");
             Assert.False(main.ShowInTaskbar, "Idle lock must remove the taskbar window.");
             Assert.Equal("", secret.Value.Text);
+            Assert.False(password.Visible, "Idle lock must close the password form.");
+            Assert.Equal("", mfaHint.Text);
             Assert.False(Clipboard.ContainsText(), "Owned clipboard must clear.");
-            Assert.Equal(0, main.Controls.OfType<ListView>().Single().Items.Count);
+            var entries = main.Controls.OfType<SplitContainer>().Single().Panel2.Controls.OfType<ListView>().Single();
+            Assert.Equal(0, entries.Items.Count);
             SessionSecurity.Unlock(() => { }); Application.DoEvents();
             bool prompted = false;
             fixture.Controller.PinPrompt = _ => { prompted = true; return null; };
@@ -112,6 +119,12 @@ internal static class DeploymentAndIdleTests
             Assert.True(prompted, "Idle lock must clear cached PINs.");
         }
         finally { idle.Dispose(); SessionSecurity.Unlock(() => { }); Clipboard.Clear(); Application.DoEvents(); }
+
+        Vaultee.Core.Models.SecretRecord OpenPassword()
+        {
+            using var lease = fixture.Controller.Lease.Acquire();
+            return fixture.Controller.OpenRecord(id, lease);
+        }
     }
     private static void Report()
     {

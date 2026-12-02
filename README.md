@@ -58,7 +58,9 @@ These commands use .NET 8 by default. Add `-p:VaulteeTargetFramework=net10.0` to
 
 Use `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` only on a test desktop: clipboard tests replace clipboard contents. The .NET 8 target restores one pinned NuGet package (`Microsoft.Bcl.Cryptography`, for ML-DSA; see the AGENTS.md exception) while the .NET 10 target uses the inbox API; both publish to a single executable with no loose assemblies. When NuGet's audit service is unreachable, restore/build with `-p:NuGetAudit=false --ignore-failed-sources`; this does not change application security checks.
 
-The v1.0 .NET 10 Release build passed with zero warnings or errors. Core passed 130 tests and the interactive Windows suite passed 105, including clipboard expiry and the current-user DPAPI round trip. Two real-card cases and the login registry integration were skipped. The independent current-user DPAPI probes passed. Physical lost-card recovery, cross-profile isolation and verification of the Authenticode-signed release remain pending.
+The v1.0 .NET 10 Release build passed with zero warnings or errors. Core passed 130 tests and the interactive Windows suite passed 105, including clipboard expiry and the current-user DPAPI round trip. Two real-card cases and the login registry integration were skipped. The independent current-user DPAPI probes passed.
+
+Lost-card recovery is implemented, and the local vault uses current-user Windows DPAPI for profile isolation. Two manual acceptance tests remain pending. One restores an encrypted export on a separate Windows profile using a physical recovery card with the original card absent. The other confirms that a separate Windows profile cannot decrypt a copy of the original profile’s `vault.vlt`. Verification of the Authenticode-signed release also remains pending.
 
 Detailed test coverage, group filters, hardware configuration and manual acceptance steps are in [tests/README.md](CLIENT/tests/README.md).
 

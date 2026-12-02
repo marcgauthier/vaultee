@@ -314,6 +314,12 @@ internal static class TpmJourneyTests
                     using var addTimer = new System.Windows.Forms.Timer { Interval = 50 };
                     addTimer.Tick += (_, _) =>
                     {
+                        var health = Application.OpenForms.OfType<Vaultee.Forms.PasswordHealthDialog>().FirstOrDefault();
+                        if (health is not null)
+                        {
+                            ControlsOf(health).OfType<System.Windows.Forms.Button>().Single(b => b.Text == "Save anyway").PerformClick();
+                            return;
+                        }
                         var pinDlg = Application.OpenForms.OfType<Vaultee.Forms.PinDialog>().FirstOrDefault();
                         if (pinDlg is not null && !enteredPin)
                         {

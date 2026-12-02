@@ -306,6 +306,37 @@ public sealed class LocalVaultStore
         }
     }
 
+    // Load-mutate-save under one gate lock with the same encrypted
+    // pre-import safety backup as Import. Used by selective
+    // recovery merges, which replace only chosen records.
+    public T MergeWithBackup<T>(Func<LocalVaultSnapshot, T> mutation)
+    {
+        lock (gate)
+        {
+            if (Exists)
+                WritePreImportBackup();
+            var candidate = Load();
+            var result = mutation(candidate);
+            Save(candidate);
+            return result;
+        }
+    }
+
+    // Encrypted safety copy of the live vault file. Callers hold the
+    // gate; the owned plaintext buffer is cleared either way.
+    private void WritePreImportBackup()
+    {
+        var backup = ReadBounded(FilePath);
+        try
+        {
+            Publish(FilePath + ".before-import-" + Guid.NewGuid().ToString("N"), backup);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(backup);
+        }
+    }
+
     internal static Action<string>? PublicationFaultForTests
     {
         get; set;
@@ -404,15 +435,7 @@ public sealed class LocalVaultStore
                 }
 
                 prepareReplacement?.Invoke(previous);
-                var backup = ReadBounded(FilePath);
-                try
-                {
-                    Publish(FilePath + ".before-import-" + Guid.NewGuid().ToString("N"), backup);
-                }
-                finally
-                {
-                    CryptographicOperations.ZeroMemory(backup);
-                }
+                WritePreImportBackup();
             }
 
             if (requireHardware && candidate.Hardware is null)

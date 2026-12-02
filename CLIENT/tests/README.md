@@ -204,7 +204,9 @@ The shared dark palette was visually reviewed on the synthetic main-window previ
 
 The release regression suite covers restoration with an expired public signer and a replacement signing key, record-scoped PINs, missing retry state, deterministic secret disposal, and session locking at file replacement. For physical acceptance, restore a disposable archive on a separate profile with the original card physically absent. Use the independently verified public signing certificate, recovery card, recovery phrase, and record PINs.
 
-The .NET 10 Release build passed with zero warnings and errors. Core passed 130 tests. Interactive Windows passed 105 tests with three opt-in skips covering two real-card cases and the login registry integration. Both independent current-user DPAPI probes passed. In a clean source copy, `build.bat` and `build.bat --no-restore` each produced a single Windows x64 executable with product version 1.0.0. Authenticode signing and physical cross-profile recovery acceptance are pending.
+The .NET 10 Release build passed with zero warnings and errors. Core passed 130 tests. Interactive Windows passed 105 tests with three opt-in skips covering two real-card cases and the login registry integration. Both independent current-user DPAPI probes passed. In a clean source copy, `build.bat` and `build.bat --no-restore` each produced a single Windows x64 executable with product version 1.0.0.
+
+Lost-card recovery and current-user DPAPI protection are implemented. Manual acceptance is pending for both a restore using a physical recovery card with the original card absent and a cross-profile attempt to decrypt a copy of `vault.vlt`. The existing DPAPI probes validate operation within one Windows profile. Authenticode signing also remains pending.
 
 The signed-publish script passed seven staging and verification checks with simulated Authenticode results. It rejected an unexpected executable, extra output, a wrong version, a wrong signer, a missing timestamp and an existing destination. It promoted the expected v1.0.0 binary and reported its SHA-256 when verification succeeded.
 

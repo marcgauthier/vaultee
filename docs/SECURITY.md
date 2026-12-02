@@ -22,6 +22,8 @@ The vault master is also DPAPI-protected inside the snapshot. During normal use,
 
 Each password or secure note is encrypted independently with AES-256-GCM. A fresh random 256-bit key is generated for each new seal. That random key is wrapped using the encryption certificate's public key with RSA-OAEP-SHA256.
 
+Account MFA status, methods, and optional identifying hints are encrypted inside the password record. Opening them uses the existing record unlock, and resealing or restoring the record carries those details forward. Vault metadata and reports exclude them. The setting documents MFA on the associated account.
+
 The actual AES data key is derived from three inputs:
 
 - The random per-record key recovered using the matching private key.
@@ -66,7 +68,7 @@ Vaultee records retry-state initialization before accepting a PIN. A missing ini
 
 ## Signatures protect integrity
 
-Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer. Group tags are signed metadata: changing them re-signs the record without touching its seal, and tampered tags fail verification on load. Groups only organize entries; they never gate access, so credentials needing independent access controls belong in a separate vault with its own unlock and recovery setup.
+Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer. Group tags are signed metadata: changing them re-signs the record without touching its seal, and tampered tags fail verification on load. Per-credential age-reminder limits are signed metadata in the same way. The weak-password warning and reuse check are advisory: the warning never blocks saving, and the reuse scan compares hashes that are cleared immediately and never stored. Groups only organize entries; they never gate access, so credentials needing independent access controls belong in a separate vault with its own unlock and recovery setup.
 
 Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](MANUAL.md#mark-signing-key-compromised).
 
@@ -101,6 +103,8 @@ Renewal and recovery-phrase rotation build a complete replacement snapshot befor
 
 ## Export, import, and backups
 
+**Verify backup** uses the import checks for archive signatures, recovery materials, and record integrity. It opens one record at a time and asks for each record PIN subject to the existing retry limits. The check leaves the active vault intact. It compares the SHA-256 digest of the bytes checked with the exact export originally published. The last export and verification dates and restore requirements are stored in current-user DPAPI-protected `backup-status.dat`. A separate-profile or replacement-PC restore also exercises destination enrollment and publication.
+
 An encrypted `.vaultee` export contains sealed records, encrypted metadata, and public signing trust information. A fresh archive key encrypts the payload with AES-256-GCM; the selected encryption certificate and optional recovery certificate wrap that archive key. A signature authenticates the complete archive; version 3 and 4 archives add a second ML-DSA signature over the same bytes plus the in-band PQ public key.
 
 Exports exclude private keys, the vault master and its phrase, record PINs, and PIN-cache contents. Import verifies independent signing trust, the archive and record signatures, and the entered recovery phrase. The destination protects its local snapshot and master under its own Windows user profile. Replacing an existing vault requires confirmation and an encrypted local backup.
@@ -114,6 +118,8 @@ Selection and export enforce the archive's RSA modulus limits for both recipient
 Backups are snapshots. **Older exports retain their original certificate, recovery-key, phrase, and record-PIN requirements.** Renewing the active vault does not update files already exported. Create and verify a new export after renewal or phrase rotation, and retain the requirements of any older backups you keep.
 
 The local `.previous` and `.before-import-*` backup files remain DPAPI-bound to the Windows profile; they are not portable exports. No backup can recreate a lost private key or forgotten record PIN.
+
+Selective recovery merges chosen archive entries into the live vault (which keeps its identity) after the same archive, signer, and phrase checks as import. Each applied entry is opened with its own PIN and resealed to the destination; same-vault merges union revocation lists, other-vault merges keep the destination's, and entries from revoked signers are rejected. A local CSV import instead reads plaintext passwords into managed memory (kept out of logs; row numbers only in error reports), so delete the file after importing. Its entries share one explicitly consented batch PIN until the user splits them with per-record PIN changes.
 
 ## Portable TPM exports and their security levels
 
@@ -139,6 +145,8 @@ The Start Menu shortcut and Installed Apps entry use the icon embedded in the in
 These protections do not make a compromised Windows session or computer safe. Other applications can read a password while it is on the live clipboard. Clipboard clearing, history/cloud exclusion flags, capture exclusion, session cancellation, and locked secret buffers reduce exposure but do not defeat every privileged inspection or capture path. Not every copy made by UI controls or cryptographic providers can be erased by the application.
 
 Protect the Windows account, cards, recovery private keys, recovery phrase, and backups. Keep recovery material separately from the computer and verify recovery with a disposable test vault before relying on it.
+
+Vaultee runs with standard user privileges and keeps its files in the user profile, so anything running as the same Windows user — including malware — can copy, damage, or delete those files. Stolen copies alone do not reveal passwords or note contents: those stay sealed until opened with the hardware private keys, record PINs, and recovery phrase, and forged or altered records fail signature verification on load (copied files can at most expose display metadata such as names, URLs, and usernames). But nothing in the user profile can stop same-user malware from corrupting or deleting the vault, and actively malicious software on the computer (keyloggers, memory scrapers) can capture secrets while you use them. Best practice is to keep verified encrypted backups in a separate location (see [Export, import, and backups](#export-import-and-backups)) and confirm you can restore from them.
 
 Credential, generator and recovery-phrase text boxes suppress native copy, cut and context menus. The explicit copy actions publish through Vaultee's clipboard owner with Windows history and cloud exclusions.
 

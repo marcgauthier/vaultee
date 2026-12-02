@@ -25,6 +25,8 @@ public static class PinTests
         TestRunner.Add("pin/vault-master-required", VaultMasterRequired);
         TestRunner.Add("pin/vault-rotation-fallback", VaultRotationFallback);
         TestRunner.Add("pin/seal-open-roundtrip", SealOpenRoundTrip);
+        TestRunner.Add("mfa/sealed-record-roundtrip", MfaRoundTrip);
+        TestRunner.Add("mfa/malformed-fields-rejected", BadMfaFields);
         TestRunner.Add("pin/wrong-pin-throws", WrongPinThrows);
         TestRunner.Add("pin/tries-every-cached-pin", TriesEveryCachedPin);
         TestRunner.Add("pin/bound-empty-cache-throws-pin-error", PinBoundEmptyCacheThrowsPinError);
@@ -473,6 +475,67 @@ public static class PinTests
         finally
         {
             plain.Clear();
+        }
+    }
+
+    private static void MfaRoundTrip()
+    {
+        using var wrap = new SpyWrapKey();
+        using var leaseScope = new Pwv2Snapshots.LeaseScope();
+        (SecretInput input, string vaultId) = NewInput("482916");
+        using SecretBuffer pin = Pin("482916");
+        try
+        {
+            foreach (var (status, hasMethods) in new[]
+            {
+                (MfaStatus.Unknown, false), (MfaStatus.NotEnabled, false),
+                (MfaStatus.Enabled, false), (MfaStatus.Enabled, true)
+            })
+            {
+                input.Mfa.Status = status;
+                if (hasMethods)
+                {
+                    input.Mfa.Add(MfaMethod.Sms, "ends in 1234"u8);
+                    input.Mfa.Add(MfaMethod.Email, "j•••@example.com"u8);
+                    input.Mfa.Add(MfaMethod.SecurityKey, []);
+                }
+                var component = RecordCrypto.SealRecord(input, Pwv2Snapshots.UserId, vaultId, wrap.Public, wrap.KeyId);
+                try
+                {
+                    using var record = RecordCrypto.OpenRecord(component, OpenContext(vaultId, input), wrap.Resolver(),
+                        false, leaseScope.Lease, [pin]);
+                    Assert.Equal(status, record.Mfa.Status);
+                    Assert.Equal(input.Mfa.Methods.Count(), record.Mfa.Methods.Count());
+                    foreach (var method in input.Mfa.Methods)
+                        Assert.True(input.Mfa.HintUtf8(method).SequenceEqual(record.Mfa.HintUtf8(method)), "MFA hint changed.");
+                }
+                finally { component.Sealed.Clear(); }
+            }
+        }
+        finally { input.Clear(); }
+    }
+
+    private static void BadMfaFields()
+    {
+        foreach (string json in new[]
+        {
+            """{"status":"typo","methods":{}}""",
+            """{"status":"enabled","status":"enabled","methods":{}}""",
+            """{"status":"enabled"}""",
+            """{"status":"enabled","methods":{"1":"hint"}}""",
+            """{"status":"enabled","methods":{"Sms":"one","Sms":"two"}}""",
+            """{"status":"notEnabled","methods":{"Email":""}}""",
+            """{"status":"enabled","methods":{"Email":1234}}""",
+            "{\"status\":\"enabled\",\"methods\":{\"Email\":\"" + new string('x', 81) + "\"}}"
+        })
+            Assert.Throws<VaultFormatException>(() => ParseMfa(json));
+
+        static void ParseMfa(string json)
+        {
+            using var mfa = new AccountMfa();
+            var reader = new System.Text.Json.Utf8JsonReader(Encoding.UTF8.GetBytes(json));
+            reader.Read();
+            RecordCrypto.ReadMfa(ref reader, mfa);
         }
     }
 

@@ -107,6 +107,12 @@ public sealed class CredentialMetadata
     public string Created { get; set; } = "";
     public string Modified { get; set; } = "";
     public string PasswordChanged { get; set; } = "";
+    // Per-credential age-reminder override (days): null inherits the
+    // global policy, 0 exempts the record from age reminders, and
+    // 1-3650 overrides the policy. Signed metadata like Tags; not
+    // part of the sealed plaintext.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PasswordMaxAgeDays { get; set; }
 }
 
 public sealed class CredentialSignature
@@ -322,6 +328,10 @@ public sealed partial class CredentialStore
         RequireStamp(m.Created);
         RequireStamp(m.Modified);
         RequireStamp(m.PasswordChanged);
+        if (m.PasswordMaxAgeDays is < 0 or > 3650)
+        {
+            throw new ArgumentException("Bad password age limit.");
+        }
         SealedRecordDto s = file.Sealed ?? throw new ArgumentException("Missing sealed payload.");
         if (!StrictJson.IsLowerHex(s.KeyId, 64))
         {

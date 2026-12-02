@@ -17,6 +17,11 @@ internal static class WorkflowTests
         TestRunner.Add("workflow/secure-note-crud-and-metadata-privacy", SecureNotes);
         TestRunner.Add("workflow/list-without-private-key-or-pin", ListWithoutKey);
         TestRunner.Add("workflow/cancel-and-wrong-pin-preserve-record", WrongPin);
+        TestRunner.Add("workflow/reuse-check-groups-duplicates", ReuseCheckGroups);
+        TestRunner.Add("workflow/reuse-check-pin-skip-and-cancel", ReuseCheckPinSkipAndCancel);
+        TestRunner.Add("workflow/age-limit-override-exempt-and-reject", AgeLimitOverride);
+        TestRunner.Add("workflow/csv-import-batch-opens-with-pin", CsvImportBatch);
+        TestRunner.Add("workflow/csv-import-atomic-on-bad-input", CsvImportAtomic);
         TestRunner.Add("workflow/invalid-save-preserves-record-and-clears-input", InvalidSave);
         TestRunner.Add("workflow/lost-card-without-recovery-is-blocked", LostCard);
         TestRunner.Add("workflow/lost-card-opens-with-existing-recovery-key", RecoveryCard);
@@ -137,10 +142,15 @@ internal static class WorkflowTests
             Controller.ReloadCertificates();
         }
 
-        internal string Add(string name = "entry", bool note = false)
+        internal string Add(string name = "entry", bool note = false, bool withMfa = false)
         {
             var id = Guid.NewGuid().ToString("N");
             var input = Input(id, name, note);
+            if (withMfa)
+            {
+                input.Mfa.Status = Vaultee.Core.Models.MfaStatus.Enabled;
+                input.Mfa.Add(Vaultee.Core.Models.MfaMethod.AuthenticatorApp, "work phone"u8);
+            }
             Controller.StageSave(input);
             return id;
         }
@@ -164,6 +174,16 @@ internal static class WorkflowTests
             using var lease = Controller.Lease.Acquire();
             using var record = Controller.OpenRecord(id, lease);
             return record.PasswordString();
+        }
+
+        internal void AssertMfa(string id)
+        {
+            using var lease = Controller.Lease.Acquire();
+            using var record = Controller.OpenRecord(id, lease);
+            Assert.Equal(Vaultee.Core.Models.MfaStatus.Enabled, record.Mfa.Status);
+            Assert.Equal(Vaultee.Core.Models.MfaMethod.AuthenticatorApp, record.Mfa.Methods.Single());
+            Assert.True(record.Mfa.HintUtf8(Vaultee.Core.Models.MfaMethod.AuthenticatorApp).SequenceEqual("work phone"u8),
+                "Saved MFA hint changed.");
         }
 
         internal byte[] Disk() => File.ReadAllBytes(Controller.Store.FilePath);
@@ -389,6 +409,137 @@ internal static class WorkflowTests
         f.Unchanged(before);
     }
 
+    private static void ReuseCheckGroups()
+    {
+        using var f = new Fixture();
+        AddWithPassword(f, "first", "shared-secret");
+        AddWithPassword(f, "second", "shared-secret");
+        AddWithPassword(f, "third", "unique-secret");
+        f.Add("note", true);
+        var before = f.Disk();
+        int calls = 0, lastDone = 0, lastTotal = 0;
+        var result = f.Controller.CheckPasswordReuse((done, total) => { calls++; lastDone = done; lastTotal = total; });
+        Assert.Equal(1, result.Groups.Count);
+        Assert.Equal(2, result.Groups[0].Entries.Count);
+        Assert.Equal("first", result.Groups[0].Entries[0].Name);
+        Assert.Equal("second", result.Groups[0].Entries[1].Name);
+        Assert.Equal(3, result.CheckedCount);
+        Assert.Equal(0, result.Skipped.Count);
+        Assert.Equal(3, calls);
+        Assert.Equal(3, lastDone);
+        Assert.Equal(3, lastTotal);
+        f.Unchanged(before);
+    }
+
+    private static void ReuseCheckPinSkipAndCancel()
+    {
+        using var f = new Fixture();
+        f.Controller.Settings.PinCacheMinutes = 0;
+        AddWithPassword(f, "first", "shared-secret");
+        AddWithPassword(f, "second", "shared-secret");
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("654321");
+        var skipped = f.Controller.CheckPasswordReuse();
+        Assert.Equal(0, skipped.Groups.Count);
+        Assert.Equal(0, skipped.CheckedCount);
+        Assert.Equal(2, skipped.Skipped.Count);
+        Assert.Equal("Wrong PIN entered.", skipped.Skipped[0].Reason);
+        f.Controller.PinPrompt = _ => null;
+        Assert.Throws<OperationCanceledException>(() => f.Controller.CheckPasswordReuse());
+    }
+
+    private static void CsvImportBatch()
+    {
+        using var f = new Fixture();
+        var rows = CsvImport.Parse("Title,Login,Pass\nAcme,amy,s3cret\nBeta,bob,hunter2\n");
+        var preview = CsvImport.BuildPreview(f.Controller.ListRecords(), rows, CsvImport.SuggestMapping(rows[0].Fields));
+        Assert.Equal(2, preview.Entries.Count);
+        Assert.Equal(0, preview.Skipped.Count);
+        using var pin = SecretBuffer.FromText("654321");
+        Assert.Equal(2, f.Controller.ImportCsv(preview.Entries, pin));
+        var stored = f.Controller.ListRecords();
+        Assert.Equal(2, stored.Count);
+        f.Controller.PinPrompt = _ => throw new TestFailureException("Prompted for a just-imported PIN.");
+        using var lease = f.Controller.Lease.Acquire();
+        foreach (var meta in stored)
+        {
+            using var opened = f.Controller.OpenRecord(meta.RecordId, lease);
+            Assert.Equal(meta.Name == "Acme" ? "s3cret" : "hunter2", opened.PasswordString());
+            Assert.Equal(1ul, opened.RecordVersion);
+        }
+        // Duplicates import as new entries with fresh ids when chosen.
+        var again = CsvImport.BuildPreview(f.Controller.ListRecords(), rows, CsvImport.SuggestMapping(rows[0].Fields));
+        Assert.True(again.Entries.All(e => e.Duplicate), "Re-imported rows must flag duplicates.");
+        Assert.Equal(2, f.Controller.ImportCsv(again.Entries, pin));
+        Assert.Equal(4, f.Controller.ListRecords().Count);
+    }
+
+    private static void CsvImportAtomic()
+    {
+        using var f = new Fixture();
+        f.Add("existing");
+        var rows = CsvImport.Parse("Name,Password\nNew entry,s3cret\n");
+        var preview = CsvImport.BuildPreview(f.Controller.ListRecords(), rows, CsvImport.SuggestMapping(rows[0].Fields));
+        var before = f.Disk();
+        using var badPin = SecretBuffer.FromText("12");
+        Assert.Throws<VaultFormatException>(() => f.Controller.ImportCsv(preview.Entries, badPin));
+        f.Unchanged(before);
+        using var pin = SecretBuffer.FromText("654321");
+        Assert.Throws<ArgumentException>(() => f.Controller.ImportCsv(Array.Empty<CsvEntry>(), pin));
+        f.Unchanged(before);
+    }
+
+    private static void AddWithPassword(Fixture f, string name, string password)
+    {
+        var input = Fixture.Input(Guid.NewGuid().ToString("N"), name);
+        input.PasswordUtf8 = SecretBuffer.FromText(password);
+        f.Controller.StageSave(input);
+    }
+
+    private static void AgeLimitOverride()
+    {
+        using var f = new Fixture();
+        var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        SaveAged(f, "inherit", 45, null, now);
+        SaveAged(f, "relaxed", 45, 90, now);
+        SaveAged(f, "strict", 10, 7, now);
+        SaveAged(f, "exempt", 400, 0, now);
+
+        var stored = f.Controller.ListRecords().ToDictionary(r => r.Name);
+        Assert.Null(stored["inherit"].PasswordMaxAgeDays);
+        Assert.Equal(90, stored["relaxed"].PasswordMaxAgeDays);
+        Assert.Equal(7, stored["strict"].PasswordMaxAgeDays);
+        Assert.Equal(0, stored["exempt"].PasswordMaxAgeDays);
+
+        var result = PasswordAgeReport.Evaluate(f.Controller.ListRecords(), 30, now);
+        Assert.Equal(2, result.Count);
+        Assert.Equal("inherit", result[0].Name);
+        Assert.Equal(30, result[0].LimitDays);
+        Assert.Equal("strict", result[1].Name);
+        Assert.Equal(7, result[1].LimitDays);
+
+        using var lease = f.Controller.Lease.Acquire();
+        using var opened = f.Controller.OpenRecord(stored["relaxed"].RecordId, lease);
+        Assert.Equal(90, opened.PasswordMaxAgeDays);
+
+        var badLow = Fixture.Input(Guid.NewGuid().ToString("N"), "bad-low");
+        badLow.PasswordMaxAgeDays = -1;
+        Assert.Throws<ArgumentException>(() => f.Controller.StageSave(badLow));
+        var badHigh = Fixture.Input(Guid.NewGuid().ToString("N"), "bad-high");
+        badHigh.PasswordMaxAgeDays = 4000;
+        Assert.Throws<ArgumentException>(() => f.Controller.StageSave(badHigh));
+        Assert.Equal(4, f.Controller.ListRecords().Count);
+    }
+
+    private static void SaveAged(Fixture f, string name, int ageDays, int? limit, DateTimeOffset now)
+    {
+        var input = Fixture.Input(Guid.NewGuid().ToString("N"), name);
+        input.Created = now.AddDays(-ageDays);
+        input.PasswordChanged = now.AddDays(-ageDays);
+        input.Modified = now.AddDays(-ageDays);
+        input.PasswordMaxAgeDays = limit;
+        f.Controller.StageSave(input);
+    }
+
     private static void InvalidSave()
     {
         using var f = new Fixture();
@@ -424,13 +575,14 @@ internal static class WorkflowTests
     private static void Renew()
     {
         using var f = new Fixture();
-        var id = f.Add();
+        var id = f.Add(withMfa: true);
         var before = f.Controller.Store.Load().Records.Single();
         var replacement = f.Certificate("renewed");
         f.Select(replacement, f.Sign);
         Assert.True(f.Phrase == f.Controller.ResealAll(false), "Renewal changed recovery phrase.");
         f.Certificates.Remove(f.Enc);
         Assert.Equal("synthetic-password", f.Password(id));
+        f.AssertMfa(id);
         var after = f.Controller.Store.Load().Records.Single();
         Assert.Equal(before.RecordVersion, after.RecordVersion);
         Assert.Equal(before.Metadata.Created, after.Metadata.Created);
@@ -478,12 +630,13 @@ internal static class WorkflowTests
     private static void RotatePhraseRsaOnly()
     {
         using var f = new Fixture();
-        var id = f.Add();
+        var id = f.Add(withMfa: true);
         var export = f.Export();
         var newPhrase = f.Controller.ResealAll(true);
         Assert.True(f.Phrase != newPhrase, "Rotation retained old phrase.");
         Assert.True(newPhrase == f.Controller.RecoveryPhrase(), "Rotated phrase not persisted.");
         Assert.Equal("synthetic-password", f.Password(id));
+        f.AssertMfa(id);
         var old = f.Controller.ReadImport(export);
         using var oldMaster = VaultMnemonic.ToEntropy(f.Phrase);
         Assert.True(CryptographicOperations.FixedTimeEquals(old.MasterVerifier, LocalVaultStore.Verifier(oldMaster.Span, old.Identity.VaultId)), "Old backup lost its original phrase.");

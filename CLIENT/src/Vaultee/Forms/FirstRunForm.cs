@@ -116,7 +116,7 @@ public sealed class FirstRunForm : Form
                 DialogResult = DialogResult.OK;
                 Close();
             });
-            Button("Import vault…", () =>
+            Button("Restore from backup…", () =>
             {
                 bool isTpm = tpm.Checked;
                 VaultHardwareBinding hardware;
@@ -181,7 +181,7 @@ public sealed class FirstRunForm : Form
             DialogResult = DialogResult.OK;
             Close();
         });
-        Button("Import vault…", () =>
+        Button("Restore from backup…", () =>
         {
             if (MainForm.ImportVault(this, controller))
             {

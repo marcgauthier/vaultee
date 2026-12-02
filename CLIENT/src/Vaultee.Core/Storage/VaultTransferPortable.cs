@@ -130,16 +130,16 @@ public static partial class VaultTransfer
         return code;
     }
 
-    public static void ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+    public static string ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, Func<string, RSA?> openPrivateKey, SecretBuffer exportSecret, ExportSecretKind kind, MLDsa? pqSigning = null)
         => ExportPortable(path, vault, encryption, signing, recovery, openPrivateKey, exportSecret, kind, pqSigning, RandomNumberGenerator.Fill);
 
-    internal static void ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+    internal static string ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, Func<string, RSA?> openPrivateKey, SecretBuffer exportSecret, ExportSecretKind kind,
         FillRandom random, Action<byte[]>? observePayload = null)
         => ExportPortable(path, vault, encryption, signing, recovery, openPrivateKey, exportSecret, kind, null, random, observePayload);
 
-    internal static void ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+    internal static string ExportPortable(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, Func<string, RSA?> openPrivateKey, SecretBuffer exportSecret, ExportSecretKind kind,
         MLDsa? pqSigning, FillRandom random, Action<byte[]>? observePayload = null)
     {
@@ -236,7 +236,9 @@ public static partial class VaultTransfer
                 var completed = output.ToArray();
                 if (completed.Length > LocalVaultStore.MaxBytes)
                     throw new InvalidDataException("Export exceeds size limit.");
+                string fingerprint = Convert.ToHexString(SHA256.HashData(completed));
                 LocalVaultStore.Publish(path, completed);
+                return fingerprint;
             }
             finally
             {
@@ -391,9 +393,16 @@ public static partial class VaultTransfer
 
     internal static PortableArchive ReadPortable(string path, SecretBuffer exportSecret, RSA trustedSigner,
         Func<int, byte[]> allocate)
+        => ReadPortable(LocalVaultStore.ReadBounded(path), exportSecret, trustedSigner, allocate);
+
+    public static PortableArchive ReadPortable(byte[] data, SecretBuffer exportSecret, RSA trustedSigner)
+        => ReadPortable(data, exportSecret, trustedSigner, n => new byte[n]);
+
+    private static PortableArchive ReadPortable(byte[] data, SecretBuffer exportSecret, RSA trustedSigner,
+        Func<int, byte[]> allocate)
     {
+        RequireBoundedArchive(data);
         ArgumentNullException.ThrowIfNull(exportSecret);
-        var data = LocalVaultStore.ReadBounded(path);
         int sigLength = trustedSigner.KeySize / 8;
         if (data.Length < MagicV2.Length + 4 + sigLength || !trustedSigner.VerifyData(data.AsSpan(0, data.Length - sigLength), data.AsSpan(data.Length - sigLength), HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
             throw new CryptographicException("Archive signature is not trusted.");
@@ -497,11 +506,18 @@ public static partial class VaultTransfer
 
     internal static PortableArchive ReadPortableV4(string path, SecretBuffer exportSecret, RSA trustedSigner,
         string expectedPqKeyId, Func<int, byte[]> allocate)
+        => ReadPortableV4(LocalVaultStore.ReadBounded(path), exportSecret, trustedSigner, expectedPqKeyId, allocate);
+
+    public static PortableArchive ReadPortableV4(byte[] data, SecretBuffer exportSecret, RSA trustedSigner, string expectedPqKeyId)
+        => ReadPortableV4(data, exportSecret, trustedSigner, expectedPqKeyId, n => new byte[n]);
+
+    private static PortableArchive ReadPortableV4(byte[] data, SecretBuffer exportSecret, RSA trustedSigner,
+        string expectedPqKeyId, Func<int, byte[]> allocate)
     {
+        RequireBoundedArchive(data);
         ArgumentNullException.ThrowIfNull(exportSecret);
         if (!StrictJson.IsLowerHex(expectedPqKeyId, 64))
             throw new ArgumentException("Expected PQ key id must be 64 lowercase hex characters.", nameof(expectedPqKeyId));
-        var data = LocalVaultStore.ReadBounded(path);
         int rsaLength = trustedSigner.KeySize / 8;
         int pqSigLength = PqSignatures.SignatureSizeInBytes;
         int pqKeyLength = PqSignatures.PublicKeySizeInBytes;
@@ -719,6 +735,11 @@ public static partial class VaultTransfer
     public static ExportPeek PeekExport(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return PeekExport(stream);
+    }
+
+    public static ExportPeek PeekExport(Stream stream)
+    {
         var magic = new byte[MagicV2.Length];
         if (ReadExactly(stream, magic) != magic.Length)
             throw new InvalidDataException("Unsupported export format.");
@@ -755,6 +776,11 @@ public static partial class VaultTransfer
     public static string PeekPqFingerprint(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return PeekPqFingerprint(stream);
+    }
+
+    public static string PeekPqFingerprint(Stream stream)
+    {
         var magic = new byte[MagicLength];
         if (ReadExactly(stream, magic) != magic.Length)
             throw new InvalidDataException("Unsupported export format.");
@@ -766,7 +792,7 @@ public static partial class VaultTransfer
         return Convert.ToHexString(SHA256.HashData(pubkey)).ToLowerInvariant();
     }
 
-    private static int ReadExactly(FileStream stream, Span<byte> buffer)
+    private static int ReadExactly(Stream stream, Span<byte> buffer)
     {
         int total = 0;
         int read;
@@ -775,7 +801,7 @@ public static partial class VaultTransfer
         return total;
     }
 
-    private static bool SkipWrap(FileStream stream, bool optional)
+    private static bool SkipWrap(Stream stream, bool optional)
     {
         Span<byte> i32 = stackalloc byte[4];
         if (ReadExactly(stream, i32) != 4)

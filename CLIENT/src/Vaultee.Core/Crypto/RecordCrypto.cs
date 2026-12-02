@@ -440,9 +440,13 @@ public static class RecordCrypto
                 if (reader.TokenType != JsonTokenType.PropertyName)
                     throw new VaultFormatException("Bad record field.");
                 string field = reader.GetString()!;
-                if (!RecordPlainFields.Contains(field) || !seen.Add(field) || !reader.Read())
+                if ((field != "mfa" && !RecordPlainFields.Contains(field)) || !seen.Add(field) || !reader.Read())
                     throw new VaultFormatException("Unknown or duplicate record field.");
-                if (field is "password" or "notes")
+                if (field == "mfa")
+                {
+                    ReadMfa(ref reader, secret.Mfa);
+                }
+                else if (field is "password" or "notes")
                 {
                     if (reader.TokenType != JsonTokenType.String)
                         throw new VaultFormatException("Bad secret field.");
@@ -473,7 +477,8 @@ public static class RecordCrypto
                     fields.Add(new(field, StrictValue.MakeScalar(StrictKind.String, reader.GetString())));
                 }
             }
-            if (reader.TokenType != JsonTokenType.EndObject || reader.Read() || seen.Count != RecordPlainFields.Count)
+            if (reader.TokenType != JsonTokenType.EndObject || reader.Read() ||
+                seen.Count - (seen.Contains("mfa") ? 1 : 0) != RecordPlainFields.Count)
                 throw new VaultFormatException("Incomplete record.");
             StrictValue root = StrictValue.MakeObject(fields);
             string vaultId = StrictJson.ReqLowerHex(root, "vaultId", 32);
@@ -491,6 +496,7 @@ public static class RecordCrypto
             }
             CheckFieldSizes(name, url, username, secret.PasswordUtf8, secret.NotesUtf8);
             RecordMetadata expected = context.ExpectedMetadata!;
+            secret.Mfa.Validate(expected.IsSecureNote);
             if (expected.Name != name || expected.Url != url || expected.Username != username ||
                 expected.Created.UtcTicks != created.UtcTicks ||
                 expected.PasswordChanged.UtcTicks != changed.UtcTicks ||
@@ -528,6 +534,7 @@ public static class RecordCrypto
 
     internal static SecretBuffer SerializeRecord(SecretInput input, string vaultId)
     {
+        input.Mfa.Validate(input.IsSecureNote);
         using var stream = new SecretStream(Pwv2Limits.MaxRecordExpanded);
         using (var writer = new Utf8JsonWriter((System.Buffers.IBufferWriter<byte>)stream))
         {
@@ -540,12 +547,86 @@ public static class RecordCrypto
             writer.WriteString("username", input.Username);
             writer.WriteString("password", input.PasswordUtf8.Span);
             writer.WriteString("notes", input.NotesUtf8.Span);
+            if (input.Mfa.Status != MfaStatus.Unknown)
+                WriteMfa(writer, input.Mfa);
             writer.WriteString("created", ToRfc3339(input.Created));
             writer.WriteString("passwordChanged", ToRfc3339(input.PasswordChanged));
             writer.WriteString("modified", ToRfc3339(input.Modified));
             writer.WriteEndObject();
         }
         return stream.CopyWritten();
+    }
+
+    internal static void ReadMfa(ref Utf8JsonReader reader, AccountMfa mfa)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new VaultFormatException("Bad MFA object.");
+        bool hasStatus = false;
+        bool hasMethods = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            string? field = reader.GetString();
+            if (!reader.Read())
+                throw new VaultFormatException("Incomplete MFA field.");
+            switch (field)
+            {
+                case "status" when !hasStatus && reader.TokenType == JsonTokenType.String:
+                    mfa.Status = reader.GetString() switch
+                    {
+                        "enabled" => MfaStatus.Enabled,
+                        "notEnabled" => MfaStatus.NotEnabled,
+                        _ => throw new VaultFormatException("Unknown MFA status.")
+                    };
+                    hasStatus = true;
+                    break;
+                case "methods" when !hasMethods:
+                    ReadMfaMethods(ref reader, mfa);
+                    hasMethods = true;
+                    break;
+                default:
+                    throw new VaultFormatException("Unknown or duplicate MFA field.");
+            }
+        }
+        if (reader.TokenType != JsonTokenType.EndObject || !hasStatus || !hasMethods)
+            throw new VaultFormatException("Incomplete MFA object.");
+        mfa.Validate(secureNote: false);
+    }
+
+    private static void ReadMfaMethods(ref Utf8JsonReader reader, AccountMfa mfa)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject)
+            throw new VaultFormatException("Bad MFA methods.");
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            string? id = reader.GetString();
+            if (!Enum.TryParse<MfaMethod>(id, out var method) || !Enum.IsDefined(method) ||
+                id != method.ToString() || !reader.Read() || reader.TokenType != JsonTokenType.String ||
+                reader.ValueSpan.Length > AccountMfa.MaxHintLength * 6)
+                throw new VaultFormatException("Bad MFA method or hint.");
+            using var scratch = new SecretBuffer(reader.ValueSpan.Length);
+            int length = reader.CopyString(scratch.Span);
+            try
+            {
+                mfa.Add(method, scratch.Span[..length]);
+            }
+            catch (ArgumentException)
+            {
+                throw new VaultFormatException("Bad or duplicate MFA method or hint.");
+            }
+        }
+        if (reader.TokenType != JsonTokenType.EndObject)
+            throw new VaultFormatException("Incomplete MFA methods.");
+    }
+
+    private static void WriteMfa(Utf8JsonWriter writer, AccountMfa mfa)
+    {
+        writer.WriteStartObject("mfa");
+        writer.WriteString("status", mfa.Status == MfaStatus.Enabled ? "enabled" : "notEnabled");
+        writer.WriteStartObject("methods");
+        foreach (var method in mfa.Methods)
+            writer.WriteString(method.ToString(), mfa.HintUtf8(method));
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 
     internal static string ToRfc3339(DateTimeOffset value)

@@ -11,15 +11,15 @@ public static partial class VaultTransfer
     private static readonly byte[] MagicV3 = Encoding.ASCII.GetBytes("VAULTEE-EXPORT-3");
     private const int MagicLength = 16;
     private const int FrameSize = 65536;
-    public static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing, RSA? recovery = null, MLDsa? pqSigning = null)
+    public static string Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing, RSA? recovery = null, MLDsa? pqSigning = null)
         => Export(path, vault, encryption, signing, recovery, pqSigning, RandomNumberGenerator.Fill);
 
     internal delegate void FillRandom(Span<byte> bytes);
-    internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+    internal static string Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, FillRandom random, Action<byte[]>? observePayload = null)
         => Export(path, vault, encryption, signing, recovery, null, random, observePayload);
 
-    internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+    internal static string Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, MLDsa? pqSigning, FillRandom random, Action<byte[]>? observePayload = null)
     {
         VaultSignatures.RequireRsaSize(encryption.KeySize);
@@ -101,7 +101,9 @@ public static partial class VaultTransfer
             var completed = output.ToArray();
             if (completed.Length > LocalVaultStore.MaxBytes)
                 throw new InvalidDataException("Export exceeds size limit.");
+            string fingerprint = Convert.ToHexString(SHA256.HashData(completed));
             LocalVaultStore.Publish(path, completed);
+            return fingerprint;
         }
         finally
         {
@@ -113,8 +115,14 @@ public static partial class VaultTransfer
         => Read(path, decryption, trustedSigner, n => new byte[n]);
 
     internal static LocalVaultSnapshot Read(string path, RSA decryption, RSA trustedSigner, Func<int, byte[]> allocate)
+        => Read(LocalVaultStore.ReadBounded(path), decryption, trustedSigner, allocate);
+
+    public static LocalVaultSnapshot Read(byte[] data, RSA decryption, RSA trustedSigner)
+        => Read(data, decryption, trustedSigner, n => new byte[n]);
+
+    private static LocalVaultSnapshot Read(byte[] data, RSA decryption, RSA trustedSigner, Func<int, byte[]> allocate)
     {
-        var data = LocalVaultStore.ReadBounded(path);
+        RequireBoundedArchive(data);
         int sigLength = trustedSigner.KeySize / 8;
         if (data.Length < Magic.Length + 4 + sigLength || !trustedSigner.VerifyData(data.AsSpan(0, data.Length - sigLength), data.AsSpan(data.Length - sigLength), HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
             throw new CryptographicException("Archive signature is not trusted.");
@@ -207,10 +215,17 @@ public static partial class VaultTransfer
 
     internal static LocalVaultSnapshot ReadV3(string path, RSA decryption, RSA trustedSigner, string expectedPqKeyId,
         Func<int, byte[]> allocate)
+        => ReadV3(LocalVaultStore.ReadBounded(path), decryption, trustedSigner, expectedPqKeyId, allocate);
+
+    public static LocalVaultSnapshot ReadV3(byte[] data, RSA decryption, RSA trustedSigner, string expectedPqKeyId)
+        => ReadV3(data, decryption, trustedSigner, expectedPqKeyId, n => new byte[n]);
+
+    private static LocalVaultSnapshot ReadV3(byte[] data, RSA decryption, RSA trustedSigner, string expectedPqKeyId,
+        Func<int, byte[]> allocate)
     {
+        RequireBoundedArchive(data);
         if (!StrictJson.IsLowerHex(expectedPqKeyId, 64))
             throw new ArgumentException("Expected PQ key id must be 64 lowercase hex characters.", nameof(expectedPqKeyId));
-        var data = LocalVaultStore.ReadBounded(path);
         int rsaLength = trustedSigner.KeySize / 8;
         int pqKeyLength = PqSignatures.PublicKeySizeInBytes;
         int pqSigLength = PqSignatures.SignatureSizeInBytes;
@@ -337,6 +352,12 @@ public static partial class VaultTransfer
             throw new CryptographicException("Invalid RSA wrapping output.");
         writer.Write(bytes.Length);
         writer.Write(bytes);
+    }
+
+    private static void RequireBoundedArchive(byte[] data)
+    {
+        if (data.Length is < 1 or > LocalVaultStore.MaxBytes)
+            throw new InvalidDataException("Vault exceeds the supported size.");
     }
 
     private static byte[] ReadWrap(BinaryReader reader, bool optional)

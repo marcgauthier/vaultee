@@ -1,6 +1,7 @@
 using System.Reflection;
 using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
+using Vaultee.Core.Models;
 using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
 using Vaultee.Forms;
@@ -18,6 +19,10 @@ internal static class UiWorkflowTests
         TestRunner.Add("import-dialog/confirmed-import-replaces-and-clears-phrase", Confirmed);
         TestRunner.Add("import-dialog/portable-cancel-secret-keeps-vault", PortableCancelSecret);
         TestRunner.Add("import-dialog/portable-confirmed-import-replaces", PortableConfirmed);
+        TestRunner.Add("import-dialog/recover-selected-applies-plan", RecoverSelectedAppliesPlan);
+        TestRunner.Add("import-dialog/recover-cancelled-preview-preserves-vault", RecoverCancelledPreview);
+        TestRunner.Add("ui/merge-preview-plan-and-cancel", MergePreviewPlan);
+        TestRunner.Add("ui/csv-mapping-and-preview", CsvMappingAndPreview);
         TestRunner.Add("ui/search-name-url-username-and-sort", Search);
         TestRunner.Add("ui/tray-minimize-restore-and-dispose", Tray);
         TestRunner.Add("ui/lock-hides-to-tray-and-restore-requires-unlock", LockedTray);
@@ -31,6 +36,9 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/first-run-create-completes-local-enrollment", FirstRunCreate);
         TestRunner.Add("ui/add-password-through-record-and-pin-dialogs", AddPassword);
         TestRunner.Add("ui/record-view-and-edit-preserve-secrets", RecordEdit);
+        TestRunner.Add("ui/account-mfa-edit-view-clear-and-cancel", AccountMfaWorkflow);
+        TestRunner.Add("ui/password-health-warning", PasswordHealthWarning);
+        TestRunner.Add("ui/record-dialog-age-limit-roundtrip", AgeLimitRoundtrip);
         TestRunner.Add("ui/secure-note-edit-preserves-type", NoteEdit);
         TestRunner.Add("ui/cancel-record-does-not-save", RecordCancel);
         TestRunner.Add("ui/recovery-phrase-entry-and-sheet", Phrase);
@@ -83,6 +91,13 @@ internal static class UiWorkflowTests
             Assert.True(snapshot.Records.Count > 0, "Confirmation lacked record count.");
             return Confirm;
         }
+        internal Func<IReadOnlyList<MergeRow>, IReadOnlyList<MergeChoice>?>? MergePlan;
+        internal IReadOnlyList<MergeRow>? SeenMergeRows;
+        public IReadOnlyList<MergeChoice>? SelectMergePlan(Form owner, LocalVaultSnapshot snapshot, IReadOnlyList<MergeRow> rows)
+        {
+            SeenMergeRows = rows;
+            return MergePlan is null ? null : MergePlan(rows);
+        }
     }
 
     private static void ImportCancel(int stage)
@@ -103,6 +118,150 @@ internal static class UiWorkflowTests
         Assert.Equal(0, Directory.GetFiles(f.DirectoryPath, "*.before-import-*").Length);
         if (dialogs.IssuedPhrase is not null)
             Assert.True(dialogs.IssuedPhrase.IsClosed, "Phrase buffer survived cancellation.");
+    }
+
+    private static void RecoverSelectedAppliesPlan()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add("keep");
+        var conflict = f.Add("conflict");
+        var archivedOnly = f.Add("archived-only");
+        var file = f.Export();
+        var edit = WorkflowTests.Fixture.Input(conflict, "conflict");
+        edit.PasswordUtf8 = SecretBuffer.FromText("live-password");
+        f.Controller.StageSave(edit);
+        f.Controller.Delete(archivedOnly);
+        using var owner = new Form();
+        var dialogs = new Dialogs
+        {
+            File = file,
+            Phrase = f.Phrase,
+            MergePlan = rows => rows.Select(r => new MergeChoice(r.RecordId, r.Status switch
+            {
+                MergeRowStatus.New => MergeResolution.Import,
+                MergeRowStatus.Conflict => MergeResolution.Replace,
+                _ => MergeResolution.Skip,
+            })).ToList(),
+        };
+        var result = MainForm.RecoverVault(owner, f.Controller, dialogs);
+        Assert.True(result is not null, "Recovery reported cancellation.");
+        Assert.Equal(1, result!.Imported);
+        Assert.Equal(1, result.Replaced);
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal(3, dialogs.SeenMergeRows!.Count);
+        Assert.Equal("synthetic-password", f.Password(conflict));
+        Assert.Equal("synthetic-password", f.Password(archivedOnly));
+        Assert.True(dialogs.IssuedPhrase!.IsClosed, "Recovery phrase retained.");
+    }
+
+    private static void RecoverCancelledPreview()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        var file = f.Export();
+        var before = f.Disk();
+        using var owner = new Form();
+        var dialogs = new Dialogs { File = file, Phrase = f.Phrase, MergePlan = null };
+        Assert.Null(MainForm.RecoverVault(owner, f.Controller, dialogs));
+        f.Unchanged(before);
+        Assert.Equal(0, Directory.GetFiles(f.DirectoryPath, "*.before-import-*").Length);
+        Assert.Equal(1, dialogs.SeenMergeRows!.Count);
+        Assert.True(dialogs.IssuedPhrase!.IsClosed, "Phrase buffer survived cancellation.");
+    }
+
+    private static void MergePreviewPlan()
+    {
+        Interactive();
+        var rows = new[]
+        {
+            new MergeRow("a", false, "Conflict", "https://c.test", "u", 2, "2026-02-01T00:00:00Z", 1, "2026-01-01T00:00:00Z", MergeRowStatus.Conflict, false),
+            new MergeRow("b", false, "New entry", "https://n.test", "u", 1, "2026-02-01T00:00:00Z", null, null, MergeRowStatus.New, false),
+            new MergeRow("c", false, "Same", "https://s.test", "u", 1, "2026-01-01T00:00:00Z", 1, "2026-01-01T00:00:00Z", MergeRowStatus.Identical, false),
+            new MergeRow("d", false, "Blocked", "https://x.test", "u", 1, "2026-02-01T00:00:00Z", null, null, MergeRowStatus.New, true),
+        };
+        var candidate = new LocalVaultSnapshot
+        {
+            Identity = new CredentialIdentity { VaultId = new string('a', 32), UserId = "u" },
+            Created = DateTimeOffset.UtcNow,
+        };
+        using var form = new MergePreviewForm(candidate, rows);
+        Show(form);
+        var list = Controls(form).OfType<ListView>().Single();
+        Assert.Equal(4, list.Items.Count);
+        Assert.True(list.Items[0].Checked, "Conflict must default to selected.");
+        Assert.Equal("Take incoming", list.Items[0].SubItems[6].Text);
+        Assert.True(list.Items[1].Checked, "New entry must default to selected.");
+        Assert.False(list.Items[2].Checked, "Identical row must default to unselected.");
+        Assert.False(list.Items[3].Checked, "Revoked row must default to unselected.");
+        list.Items[2].Checked = true;
+        Assert.False(list.Items[2].Checked, "Identical row accepted a check.");
+        list.Items[3].Checked = true;
+        Assert.False(list.Items[3].Checked, "Revoked row accepted a check.");
+        var ok = Controls(form).OfType<Button>().Single(b => b.Text == "Recover selected");
+        Assert.True(ok.Enabled, "Recover must enable with selectable rows checked.");
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+        form.RowMenu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Keep both copies").PerformClick();
+        Assert.Equal("Keep both", list.Items[0].SubItems[6].Text);
+        ok.PerformClick();
+        Assert.Equal(DialogResult.OK, form.DialogResult);
+        var plan = form.Plan!;
+        Assert.Equal(MergeResolution.KeepBoth, plan.Single(p => p.RecordId == "a").Action);
+        Assert.Equal(MergeResolution.Import, plan.Single(p => p.RecordId == "b").Action);
+        Assert.Equal(MergeResolution.Skip, plan.Single(p => p.RecordId == "c").Action);
+        Assert.Equal(MergeResolution.Skip, plan.Single(p => p.RecordId == "d").Action);
+
+        using var empty = new MergePreviewForm(candidate, rows);
+        Show(empty);
+        var list2 = Controls(empty).OfType<ListView>().Single();
+        var ok2 = Controls(empty).OfType<Button>().Single(b => b.Text == "Recover selected");
+        list2.Items[0].Checked = false;
+        list2.Items[1].Checked = false;
+        Assert.False(ok2.Enabled, "Recover must disable with nothing selected.");
+        Controls(empty).OfType<Button>().Single(b => b.Text == "Cancel").PerformClick();
+        Assert.Null(empty.Plan);
+    }
+
+    private static void CsvMappingAndPreview()
+    {
+        Interactive();
+        using var mapping = new CsvMappingForm(new[] { "Title", "Login", "Pass", "Website" });
+        Show(mapping);
+        var boxes = Controls(mapping).OfType<ComboBox>().ToList();
+        var name = boxes.Single(b => b.AccessibleName == "Name column");
+        var pass = boxes.Single(b => b.AccessibleName == "Password column");
+        Assert.Equal(1, name.SelectedIndex);
+        Assert.Equal(3, pass.SelectedIndex);
+        var next = Controls(mapping).OfType<Button>().Single(b => b.Text == "Continue");
+        Assert.True(next.Enabled, "Continue must enable with Name and Password mapped.");
+        name.SelectedIndex = 0;
+        Assert.False(next.Enabled, "Continue must require a Name mapping.");
+        name.SelectedIndex = 1;
+        next.PerformClick();
+        Assert.Equal(DialogResult.OK, mapping.DialogResult);
+        Assert.Equal(new CsvFieldMap(0, 2, 3, 1, -1, -1), mapping.Mapping);
+
+        var rows = CsvImport.Parse("Title,Login,Pass\nAcme,amy,s3cret\nBeta,bob,hunter2\n");
+        var vault = new[] { new CredentialMetadata { RecordId = "x", Name = "Acme", Username = "amy", Url = "" } };
+        var preview = CsvImport.BuildPreview(vault, rows, CsvImport.SuggestMapping(rows[0].Fields));
+        using var form = new CsvPreviewForm(preview);
+        Show(form);
+        var list = Controls(form).OfType<ListView>().Single();
+        Assert.Equal(2, list.Items.Count);
+        Assert.False(list.Items[0].Checked, "Duplicate must default to unselected.");
+        Assert.Equal("Duplicate", list.Items[0].SubItems[0].Text);
+        Assert.True(list.Items[1].Checked, "New entry must default to selected.");
+        list.Items[0].Checked = true;
+        var import = Controls(form).OfType<Button>().Single(b => b.Text == "Import selected");
+        Assert.True(import.Enabled, "Import must enable with entries selected.");
+        import.PerformClick();
+        Assert.Equal(DialogResult.OK, form.DialogResult);
+        Assert.Equal(2, form.Selected!.Count);
+
+        using var cancel = new CsvPreviewForm(preview);
+        Show(cancel);
+        Controls(cancel).OfType<Button>().Single(b => b.Text == "Cancel").PerformClick();
+        Assert.Null(cancel.Selected);
     }
 
     private static void WrongPhrase()
@@ -216,7 +375,7 @@ internal static class UiWorkflowTests
             var ok = Controls(form).OfType<Button>().Single(b => b.Text == "OK");
             var show = Controls(form).OfType<Button>().Single(b => b.Text == "Show");
             var copy = Controls(form).OfType<Button>().Single(b => b.Text == "Copy");
-            Assert.False(Controls(form).OfType<CheckBox>().Any(), "Show must be a button, not a checkbox.");
+            Assert.False(Controls(password.Parent!).OfType<CheckBox>().Any(), "Show must be a button, not a checkbox.");
             Assert.True(Controls(form).OfType<Label>().Any(l => l.Text == "App/URL:"), "Password detail form must label URL as App/URL.");
             Assert.False(Controls(form).OfType<Label>().Any(l => l.Text == "URL:"), "Old URL label should be replaced with App/URL.");
             foreach (var button in Controls(form).OfType<Button>().Where(b => b.Text is "Show" or "Copy" or "Generate…"))
@@ -615,9 +774,11 @@ internal static class UiWorkflowTests
         using var record = new RecordDialog(RecordMode.Add, null, clipboard, 24);
         using var generator = new GenerateDialog(clipboard, 24);
         using var recovery = new VaultMasterEntryForm();
+        var tags = Field<TextBox>(record, "_txtTags"); // Plain organizational metadata.
         foreach (var dialog in new Form[] { record, generator, recovery })
         {
-            var fields = Controls(dialog).OfType<TextBox>().Where(field => field.Parent is not UpDownBase).ToList();
+            var fields = Controls(dialog).OfType<TextBox>()
+                .Where(field => field.Parent is not UpDownBase && !ReferenceEquals(field, tags)).ToList();
             Assert.True(fields.Count > 0, "Secret dialog has no text field.");
             foreach (var field in fields)
             {
@@ -670,7 +831,7 @@ internal static class UiWorkflowTests
         using var first = new FirstRunForm(f.Controller);
         Show(first);
         var buttons = Controls(first).OfType<Button>().Select(b => b.Text).ToArray();
-        Assert.True(buttons.Contains("Create vault") && buttons.Contains("Import vault…"), "Fresh setup lacks create/import.");
+        Assert.True(buttons.Contains("Create vault") && buttons.Contains("Restore from backup…"), "Fresh setup lacks create/restore.");
         first.Close();
         Assert.False(f.Controller.Store.Exists, "Cancelling setup created a vault.");
     }
@@ -729,7 +890,10 @@ internal static class UiWorkflowTests
                 return;
             enteredRecord = true;
             Field<TextBox>(record, "_txtName").Text = "added-through-main-menu";
-            Field<TextBox>(record, "_txtPass").Text = "dialog-password";
+            Field<TextBox>(record, "_txtPass").Text = "y3dW!m7Q#k9Z^r2V";
+            Controls(record).OfType<ComboBox>().Single(c => c.Name == "MfaStatus").SelectedIndex = (int)MfaStatus.Enabled;
+            Controls(record).OfType<CheckBox>().Single(c => c.Name == "MfaMethodAuthenticatorApp").Checked = true;
+            Controls(record).OfType<TextBox>().Single(c => c.Name == "MfaHintAuthenticatorApp").Text = "work phone";
             Controls(record).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
         };
         timer.Start();
@@ -738,7 +902,76 @@ internal static class UiWorkflowTests
         timer.Stop();
         Assert.True(enteredRecord && enteredPin, "Menu skipped record/PIN dialogs.");
         Assert.Equal("added-through-main-menu", f.Controller.ListRecords().Single().Name);
-        Assert.Equal("dialog-password", f.Password(f.Controller.ListRecords().Single().RecordId));
+        var id = f.Controller.ListRecords().Single().RecordId;
+        Assert.Equal("y3dW!m7Q#k9Z^r2V", f.Password(id));
+        f.AssertMfa(id);
+    }
+
+    private static void AccountMfaWorkflow()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add();
+        using var clipboard = new ClipboardService();
+        using var lease = f.Controller.Lease.Acquire();
+        using var original = f.Controller.OpenRecord(id, lease);
+        using (var add = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+            Assert.Equal((int)MfaStatus.Unknown, Control<ComboBox>(add, "MfaStatus").SelectedIndex);
+        using (var note = new RecordDialog(RecordMode.Add, null, clipboard, 24, secureNote: true))
+            Assert.False(Controls(note).Any(c => c.Name == "MfaStatus"), "Secure notes show MFA.");
+
+        using (var edit = new RecordDialog(RecordMode.Edit, original, clipboard, 24))
+        {
+            Show(edit);
+            Control<ComboBox>(edit, "MfaStatus").SelectedIndex = (int)MfaStatus.Enabled;
+            Assert.True(Control<CheckBox>(edit, "MfaMethodSms").Visible, "Selecting Enabled does not show MFA methods.");
+            Control<CheckBox>(edit, "MfaMethodSms").Checked = true;
+            Control<CheckBox>(edit, "MfaMethodEmail").Checked = true;
+            Control<TextBox>(edit, "MfaHintSms").Text = "ends in 1234";
+            Save(edit);
+        }
+
+        using var withMfa = f.Controller.OpenRecord(id, lease);
+        Assert.Equal(original.PasswordChanged, withMfa.PasswordChanged);
+        Assert.True(withMfa.Modified > original.Modified, "An MFA edit did not update the modification time.");
+        using (var view = new RecordDialog(RecordMode.View, withMfa, clipboard, 24))
+        {
+            Show(view);
+            Assert.False(Control<ComboBox>(view, "MfaStatus").Enabled, "View allows changing MFA status.");
+            var hint = Control<TextBox>(view, "MfaHintSms");
+            Assert.True(hint.ReadOnly && hint.Visible, "View does not display the read-only MFA hint.");
+            Assert.Equal("ends in 1234", hint.Text);
+            Assert.True(Control<CheckBox>(view, "MfaMethodEmail").Checked, "The second MFA method is missing.");
+            view.Close();
+        }
+        using (var cancel = new RecordDialog(RecordMode.Edit, withMfa, clipboard, 24))
+        {
+            Show(cancel);
+            Control<ComboBox>(cancel, "MfaStatus").SelectedIndex = (int)MfaStatus.Unknown;
+            Controls(cancel).OfType<Button>().Single(b => b.Text == "Cancel").PerformClick();
+            Assert.True(cancel.Result is null, "Cancel retained a pending save.");
+        }
+        using var afterCancel = f.Controller.OpenRecord(id, lease);
+        Assert.Equal(MfaStatus.Enabled, afterCancel.Mfa.Status);
+        using (var clear = new RecordDialog(RecordMode.Edit, afterCancel, clipboard, 24))
+        {
+            Show(clear);
+            Control<ComboBox>(clear, "MfaStatus").SelectedIndex = (int)MfaStatus.NotEnabled;
+            Save(clear);
+        }
+        using var cleared = f.Controller.OpenRecord(id, lease);
+        Assert.Equal(MfaStatus.NotEnabled, cleared.Mfa.Status);
+        Assert.False(cleared.Mfa.Methods.Any(), "Disabled MFA retained methods or hints.");
+
+        static T Control<T>(Form form, string name) where T : Control =>
+            Controls(form).OfType<T>().Single(c => c.Name == name);
+
+        void Save(RecordDialog form)
+        {
+            Controls(form).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            Assert.Equal(DialogResult.OK, form.DialogResult);
+            f.Controller.StageSave(form.Result!);
+        }
     }
 
     private static void RecordEdit()
@@ -765,6 +998,163 @@ internal static class UiWorkflowTests
         f.Controller.StageSave(edit.Result);
         using var saved = f.Controller.OpenRecord(id, lease);
         Assert.Equal("edited-through-dialog", saved.PasswordString());
+    }
+
+    private static void PasswordHealthWarning()
+    {
+        Interactive();
+        using var fixture = new WorkflowTests.Fixture();
+        using var clipboard = new ClipboardService();
+
+        // Weak password warns, then saves when the user accepts.
+        using (var dialog = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+        {
+            Show(dialog);
+            Field<TextBox>(dialog, "_txtName").Text = "health-check";
+            Field<TextBox>(dialog, "_txtPass").Text = "password";
+            bool warned = false, pinned = false;
+            string warningText = "";
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var health = Application.OpenForms.OfType<PasswordHealthDialog>().FirstOrDefault();
+                if (health is not null && !warned)
+                {
+                    warned = true;
+                    warningText = string.Join("\n", Controls(health).OfType<Label>().Select(l => l.Text));
+                    Controls(health).OfType<Button>().Single(b => b.Text == "Save anyway").PerformClick();
+                    return;
+                }
+                var pin = Application.OpenForms.OfType<PinDialog>().FirstOrDefault();
+                if (pin is not null && !pinned)
+                {
+                    pinned = true;
+                    TypePin(pin);
+                }
+            };
+            timer.Start();
+            Controls(dialog).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            timer.Stop();
+            Assert.True(warned, "Weak password did not trigger the health warning.");
+            Assert.Contains(warningText, "commonly used");
+            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+            Assert.Equal("password", System.Text.Encoding.UTF8.GetString(dialog.Result!.PasswordUtf8.Span));
+            dialog.Result.Clear();
+        }
+
+        // Back to editing keeps the dialog open without saving.
+        using (var retry = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+        {
+            Show(retry);
+            Field<TextBox>(retry, "_txtName").Text = "health-check";
+            Field<TextBox>(retry, "_txtPass").Text = "password";
+            bool backedOut = false;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var health = Application.OpenForms.OfType<PasswordHealthDialog>().FirstOrDefault();
+                if (health is null || backedOut)
+                    return;
+                backedOut = true;
+                Controls(health).OfType<Button>().Single(b => b.Text == "Back to editing").PerformClick();
+            };
+            timer.Start();
+            Controls(retry).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            timer.Stop();
+            Assert.True(backedOut, "Weak password did not trigger the health warning.");
+            Assert.Equal(DialogResult.None, retry.DialogResult);
+            Assert.Null(retry.Result);
+            retry.Close();
+        }
+
+        // Strong passwords save without a warning.
+        using (var strong = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+        {
+            Show(strong);
+            Field<TextBox>(strong, "_txtName").Text = "health-check";
+            Field<TextBox>(strong, "_txtPass").Text = "X7#kQ9!mV2@pL5$tR8&wZ4?";
+            bool warned = false, pinned = false;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                if (Application.OpenForms.OfType<PasswordHealthDialog>().Any())
+                    warned = true;
+                var pin = Application.OpenForms.OfType<PinDialog>().FirstOrDefault();
+                if (pin is not null && !pinned)
+                {
+                    pinned = true;
+                    TypePin(pin);
+                }
+            };
+            timer.Start();
+            Controls(strong).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            timer.Stop();
+            Assert.False(warned, "Strong password triggered the health warning.");
+            Assert.Equal(DialogResult.OK, strong.DialogResult);
+            strong.Result!.Clear();
+        }
+    }
+
+    private static void AgeLimitRoundtrip()
+    {
+        Interactive();
+        using var fixture = new WorkflowTests.Fixture();
+        using var clipboard = new ClipboardService();
+
+        using (var dialog = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+        {
+            Show(dialog);
+            Field<TextBox>(dialog, "_txtName").Text = "limited-entry";
+            Field<TextBox>(dialog, "_txtPass").Text = "X7#kQ9!mV2@pL5$tR8&wZ4?";
+            var limit = Controls(dialog).OfType<ComboBox>().Single(c => c.AccessibleName == "Change limit");
+            Assert.Equal("Use policy default (30 days)", limit.Items[0]);
+            Assert.Equal(0, limit.SelectedIndex);
+            limit.SelectedIndex = 2;
+            var custom = Controls(dialog).OfType<NumericUpDown>().Single(n => n.AccessibleName == "Custom limit (days)");
+            Assert.True(custom.Visible, "Custom day count must appear when Custom is selected.");
+            custom.Value = 45;
+            bool pinned = false;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var pin = Application.OpenForms.OfType<PinDialog>().FirstOrDefault();
+                if (pin is not null && !pinned)
+                {
+                    pinned = true;
+                    TypePin(pin);
+                }
+            };
+            timer.Start();
+            Controls(dialog).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            timer.Stop();
+            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+            Assert.Equal(45, dialog.Result!.PasswordMaxAgeDays);
+            dialog.Result.Clear();
+        }
+
+        using (var inherit = new RecordDialog(RecordMode.Add, null, clipboard, 24))
+        {
+            Show(inherit);
+            Field<TextBox>(inherit, "_txtName").Text = "policy-entry";
+            Field<TextBox>(inherit, "_txtPass").Text = "X7#kQ9!mV2@pL5$tR8&wZ4?";
+            bool pinned = false;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var pin = Application.OpenForms.OfType<PinDialog>().FirstOrDefault();
+                if (pin is not null && !pinned)
+                {
+                    pinned = true;
+                    TypePin(pin);
+                }
+            };
+            timer.Start();
+            Controls(inherit).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            timer.Stop();
+            Assert.Equal(DialogResult.OK, inherit.DialogResult);
+            Assert.Null(inherit.Result!.PasswordMaxAgeDays);
+            inherit.Result.Clear();
+        }
     }
 
     private static void NoteEdit()

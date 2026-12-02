@@ -58,11 +58,12 @@ public sealed class PasswordAgeReportForm : Form
         list.Columns.Add("Changed", 88);
         list.Columns.Add("Age", 56);
         list.Columns.Add("Status", 105);
+        list.Columns.Add("Limit", 80);
         list.Resize += (_, _) =>
         {
             int used = list.Columns[0].Width + list.Columns[1].Width + list.Columns[2].Width
-                + list.Columns[3].Width + list.Columns[4].Width;
-            list.Columns[5].Width = Math.Max(105, list.ClientSize.Width - used);
+                + list.Columns[3].Width + list.Columns[4].Width + list.Columns[5].Width;
+            list.Columns[6].Width = Math.Max(80, list.ClientSize.Width - used);
         };
         list.SelectedIndexChanged += (_, _) => UpdateSelectionState();
         list.DoubleClick += (_, _) => TriggerChangePassword();
@@ -95,11 +96,10 @@ public sealed class PasswordAgeReportForm : Form
         Controls.Add(layout);
 
         int limit = getLimitDays();
-        int soonDays = Math.Max(1, (int)Math.Ceiling(PasswordAgeReport.WarningWindow(limit).TotalDays));
         FormAppearance.Heading(
             this,
             "Password age report",
-            $"Passwords past or within {soonDays} day(s) of your {limit}-day change limit.");
+            $"Passwords past or approaching their change limit (policy: {limit} days; per-entry limits apply where set).");
 
         RefreshEntries();
     }
@@ -122,7 +122,8 @@ public sealed class PasswordAgeReportForm : Form
                 entry.Username,
                 entry.PasswordChangedUtc.ToString("yyyy-MM-dd"),
                 $"{entry.AgeDays} d",
-                FormatStatus(entry)
+                FormatStatus(entry),
+                $"{entry.LimitDays} d"
             })
             {
                 Tag = entry.RecordId,
@@ -132,8 +133,8 @@ public sealed class PasswordAgeReportForm : Form
         }
 
         summary.Text = entries.Count == 0
-            ? $"All passwords are within the {limit}-day change limit."
-            : $"{overdue} overdue · {dueSoon} due soon (limit: {limit} days)";
+            ? $"All passwords are within their change limit (policy: {limit} days)."
+            : $"{overdue} overdue · {dueSoon} due soon (policy: {limit} days)";
         UpdateSelectionState();
     }
 

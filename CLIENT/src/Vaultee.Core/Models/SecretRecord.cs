@@ -14,6 +14,7 @@ public sealed class SecretRecord : IDisposable
         get; set;
     }
     private bool _disposed;
+    public AccountMfa Mfa { get; } = new();
 
     public string VaultId { get; set; } = "";
     public string RecordId { get; set; } = "";
@@ -37,6 +38,13 @@ public sealed class SecretRecord : IDisposable
         get; set;
     }
     public DateTimeOffset Modified
+    {
+        get; set;
+    }
+    // Per-credential age-reminder override copied from the
+    // signature-verified file metadata on open. Null inherits the
+    // global policy, 0 exempts the record, 1-3650 overrides it.
+    public int? PasswordMaxAgeDays
     {
         get; set;
     }
@@ -116,6 +124,7 @@ public sealed class SecretRecord : IDisposable
             return;
         }
         _disposed = true;
+        Mfa.Dispose();
         SecureClear.Bytes(PasswordUtf8);
         SecureClear.Bytes(NotesUtf8);
         SecureClear.Bytes(PinUtf8);
@@ -152,6 +161,7 @@ public sealed class SecretInput
     // tags. StageSave normalizes a copy; the managed strings stay
     // uncleared like Name/Url/Username.
     public List<string>? Tags { get; set; }
+    public AccountMfa Mfa { get; } = new();
     private SecretBuffer _password = new(0);
     public SecretBuffer PasswordUtf8
     {
@@ -198,11 +208,20 @@ public sealed class SecretInput
     {
         get; set;
     }
+    // Per-credential age-reminder override for the save: null
+    // inherits the global policy, 0 exempts the record, 1-3650
+    // overrides it. Ignored for secure notes (their stored value,
+    // if any, is preserved).
+    public int? PasswordMaxAgeDays
+    {
+        get; set;
+    }
 
     // Zeroes the owned secret buffers. Callers clear input promptly after
     // sealing; sealed output never aliases these buffers.
     public void Clear()
     {
+        Mfa.Dispose();
         SecureClear.Bytes(PasswordUtf8);
         SecureClear.Bytes(NotesUtf8);
         SecureClear.Bytes(PinUtf8);

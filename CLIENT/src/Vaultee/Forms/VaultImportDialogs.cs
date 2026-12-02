@@ -12,6 +12,7 @@ internal interface IVaultImportDialogs
     SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind);
     bool ConfirmPqFingerprint(Form owner, string fingerprintHex);
     bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate, bool existingVault = true);
+    IReadOnlyList<MergeChoice>? SelectMergePlan(Form owner, LocalVaultSnapshot candidate, IReadOnlyList<MergeRow> rows);
 }
 
 internal sealed class VaultImportDialogs : IVaultImportDialogs
@@ -96,4 +97,10 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
             ? $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? Existing items will be replaced after an encrypted local backup is saved."
             : $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? This computer has no vault yet; the import will be enrolled to the selected hardware.",
         "Import vault", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+
+    public IReadOnlyList<MergeChoice>? SelectMergePlan(Form owner, LocalVaultSnapshot candidate, IReadOnlyList<MergeRow> rows)
+    {
+        using var preview = new MergePreviewForm(candidate, rows);
+        return preview.ShowDialog(owner) == DialogResult.OK ? preview.Plan : null;
+    }
 }

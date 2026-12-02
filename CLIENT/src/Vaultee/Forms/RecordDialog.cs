@@ -27,6 +27,7 @@ public sealed class RecordDialog : SecretForm
     private readonly byte[] _originalPasswordHash;
     private readonly ClipboardService _clipboard;
     private readonly int _defaultLength;
+    private readonly AccountMfaFields? _mfa;
 
     private readonly SecretTextBox _txtName = new() { Dock = DockStyle.Fill };
     private readonly SecretTextBox _txtUrl = new() { Dock = DockStyle.Fill };
@@ -36,6 +37,11 @@ public sealed class RecordDialog : SecretForm
     // Plain box: tags are organizational metadata shown in the
     // sidebar, not secrets, so copy/paste stays available.
     private readonly TextBox _txtTags = new() { Dock = DockStyle.Fill };
+    // Age-reminder limit for this credential (password records
+    // only): policy default, never remind, or a custom day count.
+    // Plain controls: the limit is signed metadata, not a secret.
+    private readonly ComboBox _cboLimit = new() { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+    private readonly NumericUpDown _numLimit = new() { Minimum = 1, Maximum = 3650, Width = 90, Visible = false };
     private readonly Button _btnShow = new() { Text = "Show", Name = "InlineAction", Width = 62, AccessibleName = "Show password" };
     private readonly System.Windows.Forms.Timer _hideTimer = new();
     private bool _passwordVisible;
@@ -47,19 +53,19 @@ public sealed class RecordDialog : SecretForm
         get; private set;
     }
 
-    public RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote = false, int revealSeconds = 15)
-        : this(mode, record, clipboard, defaultLength, secureNote, revealSeconds, false)
+    public RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength, bool secureNote = false, int revealSeconds = 15, int policyMaxAgeDays = PasswordAgeReport.DefaultMaxAgeDays)
+        : this(mode, record, clipboard, defaultLength, secureNote, revealSeconds, false, policyMaxAgeDays)
     {
     }
 
     internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength,
-        bool secureNote, int revealSeconds, bool hasCompromisedSigner)
-        : this(mode, record, clipboard, defaultLength, secureNote, TimeSpan.FromSeconds(Math.Clamp(revealSeconds, 1, 300)), hasCompromisedSigner)
+        bool secureNote, int revealSeconds, bool hasCompromisedSigner, int policyMaxAgeDays = PasswordAgeReport.DefaultMaxAgeDays)
+        : this(mode, record, clipboard, defaultLength, secureNote, TimeSpan.FromSeconds(Math.Clamp(revealSeconds, 1, 300)), hasCompromisedSigner, policyMaxAgeDays)
     {
     }
 
     internal RecordDialog(RecordMode mode, SecretRecord? record, ClipboardService clipboard, int defaultLength,
-        bool secureNote, TimeSpan revealTimeout, bool hasCompromisedSigner = false)
+        bool secureNote, TimeSpan revealTimeout, bool hasCompromisedSigner = false, int policyMaxAgeDays = PasswordAgeReport.DefaultMaxAgeDays)
     {
         FormAppearance.Initialize(this);
         _hideTimer.Interval = Math.Max(1, (int)Math.Min(int.MaxValue, Math.Ceiling(revealTimeout.TotalMilliseconds)));
@@ -71,6 +77,14 @@ public sealed class RecordDialog : SecretForm
         _txtPass.AccessibleName = _note ? "Title" : "Password";
         _txtNotes.AccessibleName = _note ? "Content" : "Notes";
         _txtTags.AccessibleName = "Tags";
+        _cboLimit.AccessibleName = "Change limit";
+        _numLimit.AccessibleName = "Custom limit (days)";
+        int policy = Math.Clamp(policyMaxAgeDays, 1, 3650);
+        _cboLimit.Items.Add($"Use policy default ({policy} days)");
+        _cboLimit.Items.Add("Never remind");
+        _cboLimit.Items.Add("Custom…");
+        _cboLimit.SelectedIndex = 0;
+        _cboLimit.SelectedIndexChanged += (_, _) => _numLimit.Visible = _cboLimit.SelectedIndex == 2;
         _mode = mode;
         _original = record;
         _originalPasswordHash = record is null ? Array.Empty<byte>() : System.Security.Cryptography.SHA256.HashData(record.PasswordUtf8.Span);
@@ -87,13 +101,14 @@ public sealed class RecordDialog : SecretForm
         if (_note)
             Text = mode == RecordMode.Add ? "Add secure note" : mode == RecordMode.Edit ? "Edit secure note" : "View secure note";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(576, (_note ? 480 : 560) + 34 + (hasCompromisedSigner ? 52 : 0));
+        ClientSize = new Size(576, (_note ? 480 : 720) + 34 + (hasCompromisedSigner ? 52 : 0));
         MinimizeBox = false;
         MaximizeBox = false;
 
         var grid = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
+            AutoScroll = true,
             ColumnCount = 2,
             Padding = new Padding(24, 12, 24, 20),
         };
@@ -171,9 +186,16 @@ public sealed class RecordDialog : SecretForm
             AddRow(grid, "App/URL:", _txtUrl);
             AddRow(grid, "Username:", _txtUser);
             AddRow(grid, "Password:", passwordRow);
+            _mfa = new AccountMfaFields(record?.Mfa, mode == RecordMode.View);
+            AddRow(grid, "Account MFA", _mfa);
             AddRow(grid, "Notes:", _txtNotes);
             notesRow = grid.RowCount - 1;
             AddRow(grid, "Tags:", _txtTags);
+            var limitRow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, Margin = Padding.Empty };
+            _cboLimit.Width = 240;
+            limitRow.Controls.Add(_cboLimit);
+            limitRow.Controls.Add(_numLimit);
+            AddRow(grid, "Change limit:", limitRow);
         }
 
         var bottom = FormAppearance.Actions();
@@ -213,6 +235,9 @@ public sealed class RecordDialog : SecretForm
             _txtTags.Text = TagNames.Join(record.Tags);
             _lblInfo.Text = $"Created {record.Created:yyyy-MM-dd} · " +
                 $"Password changed {record.PasswordChanged:yyyy-MM-dd}";
+            _cboLimit.SelectedIndex = record.PasswordMaxAgeDays switch { 0 => 1, > 0 => 2, _ => 0 };
+            if (record.PasswordMaxAgeDays is > 0 and int custom)
+                _numLimit.Value = Math.Clamp(custom, 1, 3650);
         }
         if (mode == RecordMode.View)
         {
@@ -222,6 +247,12 @@ public sealed class RecordDialog : SecretForm
             _txtPass.ReadOnly = true;
             _txtNotes.ReadOnly = true;
             _txtTags.ReadOnly = true;
+            _cboLimit.Enabled = false;
+            _numLimit.Enabled = false;
+            // The numeric limit keeps an inner edit box: mark it
+            // read-only so View mode exposes no editable text.
+            foreach (var inner in _numLimit.Controls.OfType<TextBox>())
+                inner.ReadOnly = true;
         }
     }
 
@@ -270,6 +301,8 @@ public sealed class RecordDialog : SecretForm
             return;
         }
         SessionSecurity.RequireUnlocked();
+        if (!ConfirmPasswordHealth())
+            return;
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using var entered = Vaultee.Core.Crypto.SecretBuffer.FromText(_txtPass.Text);
         byte[] digest = System.Security.Cryptography.SHA256.HashData(entered.Span);
@@ -286,11 +319,13 @@ public sealed class RecordDialog : SecretForm
             Created = _original?.Created ?? now,
             PasswordChanged = passwordChanged ? now : _original!.PasswordChanged,
             Modified = now,
+            PasswordMaxAgeDays = _note ? null : _cboLimit.SelectedIndex switch { 1 => 0, 2 => (int)_numLimit.Value, _ => (int?)null },
         };
         try
         {
             result.PasswordUtf8 = entered.Clone();
             result.NotesUtf8 = Vaultee.Core.Crypto.SecretBuffer.FromText(_txtNotes.Text);
+            _mfa?.SaveTo(result.Mfa);
             if (!TryAttachPin(result))
             {
                 result.Clear();
@@ -301,6 +336,51 @@ public sealed class RecordDialog : SecretForm
         catch { result.Clear(); throw; }
         DialogResult = DialogResult.OK;
         Close();
+    }
+
+    // Advisory weak-password check for new or changed passwords
+    // (password records only). Returns false to keep the dialog
+    // open for editing. Never blocks saving: the user can always
+    // save anyway, since some accounts cannot be changed at once.
+    private bool ConfirmPasswordHealth()
+    {
+        if (_note)
+            return true;
+        while (true)
+        {
+            if (!PasswordChangedFromOriginal(_txtPass.Text))
+                return true;
+            var health = PasswordHealth.Evaluate(
+                _txtPass.Text, _txtName.Text.Trim(), _txtUrl.Text.Trim(), _txtUser.Text);
+            if (health.Quality >= PasswordQuality.Good)
+                return true;
+            using var warn = new PasswordHealthDialog(health);
+            var choice = warn.ShowDialog(this);
+            if (choice == DialogResult.Cancel)
+                return false;
+            if (choice == DialogResult.OK)
+                return true;
+            using var generator = new GenerateDialog(_clipboard, _defaultLength);
+            if (generator.ShowDialog(this) != DialogResult.OK || generator.GeneratedPassword is null)
+                return false;
+            _txtPass.Text = generator.GeneratedPassword;
+        }
+    }
+
+    private bool PasswordChangedFromOriginal(string text)
+    {
+        if (_mode == RecordMode.Add || _original is null)
+            return true;
+        using var candidate = SecretBuffer.FromText(text);
+        byte[] digest = System.Security.Cryptography.SHA256.HashData(candidate.Span);
+        try
+        {
+            return !System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(digest, _originalPasswordHash);
+        }
+        finally
+        {
+            System.Security.Cryptography.CryptographicOperations.ZeroMemory(digest);
+        }
     }
 
     // PIN binding for the new seal: edits of PIN-bound records reuse
@@ -336,6 +416,7 @@ public sealed class RecordDialog : SecretForm
         HidePassword();
         _txtPass.Text = "";
         _txtNotes.Text = "";
+        _mfa?.ClearHints();
         Result?.Clear();
         Result = null;
     }
@@ -351,6 +432,7 @@ public sealed class RecordDialog : SecretForm
         }
         _txtPass.Text = "";
         _txtNotes.Text = "";
+        _mfa?.ClearHints();
         base.OnFormClosed(e);
     }
 
@@ -358,6 +440,7 @@ public sealed class RecordDialog : SecretForm
     {
         if (disposing)
         {
+            _mfa?.ClearHints();
             _hideTimer.Stop();
             _hideTimer.Dispose();
         }

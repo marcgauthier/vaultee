@@ -17,7 +17,8 @@ public sealed record PasswordAgeEntry(
     DateTimeOffset DueUtc,
     int AgeDays,
     int DaysUntilDue,
-    PasswordAgeStatus Status);
+    PasswordAgeStatus Status,
+    int LimitDays);
 
 // Evaluates password rotation status from vault metadata without opening secrets.
 public static class PasswordAgeReport
@@ -36,10 +37,8 @@ public static class PasswordAgeReport
         int maxAgeDays,
         DateTimeOffset? utcNow = null)
     {
-        int effectiveLimit = Math.Clamp(maxAgeDays, 1, 3650);
+        int policyLimit = Math.Clamp(maxAgeDays, 1, 3650);
         DateTimeOffset now = (utcNow ?? DateTimeOffset.UtcNow).ToUniversalTime();
-        TimeSpan limit = TimeSpan.FromDays(effectiveLimit);
-        TimeSpan warning = WarningWindow(effectiveLimit);
         var entries = new List<PasswordAgeEntry>();
 
         foreach (var record in records)
@@ -49,6 +48,13 @@ public static class PasswordAgeReport
             if (!DateTimeOffset.TryParse(record.PasswordChanged, CultureInfo.InvariantCulture,
                 DateTimeStyles.RoundtripKind, out DateTimeOffset changed))
                 throw new InvalidDataException("Invalid password change timestamp.");
+            // Per-credential override: null inherits the policy, 0
+            // exempts the record from age reminders.
+            int effectiveLimit = Math.Clamp(record.PasswordMaxAgeDays ?? policyLimit, 0, 3650);
+            if (effectiveLimit == 0)
+                continue;
+            TimeSpan limit = TimeSpan.FromDays(effectiveLimit);
+            TimeSpan warning = WarningWindow(effectiveLimit);
             DateTimeOffset changedUtc = changed.ToUniversalTime();
             DateTimeOffset dueUtc = changedUtc + limit;
             TimeSpan remaining = dueUtc - now;
@@ -72,7 +78,8 @@ public static class PasswordAgeReport
                 dueUtc,
                 ageDays,
                 daysUntilDue,
-                status));
+                status,
+                effectiveLimit));
         }
 
         return entries

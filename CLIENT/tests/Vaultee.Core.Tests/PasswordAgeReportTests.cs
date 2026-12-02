@@ -9,6 +9,7 @@ internal static class PasswordAgeReportTests
         TestRunner.Add("password-age/settings-default-clamp-and-persist", SettingsDefaultClampAndPersist);
         TestRunner.Add("password-age/evaluate-overdue-due-soon-and-exclusions", EvaluateOverdueDueSoonAndExclusions);
         TestRunner.Add("password-age/evaluate-custom-limits-and-invalid-timestamp", EvaluateCustomLimitsAndInvalidTimestamp);
+        TestRunner.Add("password-age/per-record-override-and-exempt", PerRecordOverrideAndExempt);
     }
 
     private static void SettingsDefaultClampAndPersist()
@@ -113,7 +114,28 @@ internal static class PasswordAgeReportTests
         Assert.Throws<InvalidDataException>(() => PasswordAgeReport.Evaluate(bad, 30, now));
     }
 
-    private static CredentialMetadata Make(string id, string name, DateTimeOffset changed, string? type = null) => new()
+    private static void PerRecordOverrideAndExempt()
+    {
+        var now = new DateTimeOffset(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
+        var records = new[]
+        {
+            Make("inherit-overdue", "Inherit Overdue", now.AddDays(-45)),
+            Make("override-relaxed", "Override Relaxed", now.AddDays(-45), limitDays: 90),
+            Make("override-strict", "Override Strict", now.AddDays(-10), limitDays: 7),
+            Make("exempt", "Exempt", now.AddDays(-400), limitDays: 0)
+        };
+
+        var result = PasswordAgeReport.Evaluate(records, 30, now);
+        Assert.Equal(2, result.Count);
+        Assert.Equal("inherit-overdue", result[0].RecordId);
+        Assert.Equal(PasswordAgeStatus.Overdue, result[0].Status);
+        Assert.Equal(30, result[0].LimitDays);
+        Assert.Equal("override-strict", result[1].RecordId);
+        Assert.Equal(PasswordAgeStatus.Overdue, result[1].Status);
+        Assert.Equal(7, result[1].LimitDays);
+    }
+
+    private static CredentialMetadata Make(string id, string name, DateTimeOffset changed, string? type = null, int? limitDays = null) => new()
     {
         RecordId = id,
         Name = name,
@@ -122,6 +144,7 @@ internal static class PasswordAgeReportTests
         RecordType = type,
         Created = changed.ToString("O"),
         Modified = changed.ToString("O"),
-        PasswordChanged = changed.ToString("O")
+        PasswordChanged = changed.ToString("O"),
+        PasswordMaxAgeDays = limitDays
     };
 }

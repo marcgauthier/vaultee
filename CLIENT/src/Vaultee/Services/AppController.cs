@@ -18,6 +18,7 @@ public sealed class AppController : IDisposable
     public LocalVaultStore Store { get; }
     public PinLockoutStore PinLockout { get; }
     internal PqSeedStore PqSeeds { get; }
+    private readonly BackupStatusStore backups;
     public SecretOperationLease Lease => SecretOperationLease.Process;
     public X509Certificate2? EncCert { get; private set; }
     public X509Certificate2? SignCert { get; private set; }
@@ -72,6 +73,7 @@ public sealed class AppController : IDisposable
         pkiReminders = new(directory);
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
         PqSeeds = new PqSeedStore(Path.Combine(directory, "pq-seed.dat"), protector);
+        backups = new BackupStatusStore(directory, protector);
         SessionSecurity.ClearingSecrets += pins.Clear;
         SessionSecurity.ClearingSecrets += ClearTpmKey;
         SessionSecurity.ClearingSecrets += ClearPqKey;
@@ -749,8 +751,59 @@ public sealed class AppController : IDisposable
         }
     }
 
+    // On-demand reuse scan: opens each password record once through
+    // the normal PIN flow (cached PINs apply, missing PINs prompt
+    // via PinPrompt), hashes each password with SHA-256, and
+    // reports equal-hash groups. Each secret is cleared right after
+    // hashing, hashes are zeroed after grouping, and neither is
+    // ever persisted. Secure notes are excluded. A cancelled PIN
+    // prompt or session lock aborts the scan; a wrong PIN or a
+    // PIN lockout skips that record only.
+    public PasswordReuseResult CheckPasswordReuse(Action<int, int>? progress = null)
+    {
+        using var operation = SessionSecurity.BeginOperation();
+        using var lease = Lease.Acquire();
+        var candidates = ListRecords()
+            .Where(r => !string.Equals(r.RecordType, "secure-note", StringComparison.Ordinal))
+            .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(r => r.RecordId, StringComparer.Ordinal)
+            .ToList();
+        var hashes = new List<(CredentialMetadata Metadata, byte[] Hash)>(candidates.Count);
+        var skipped = new List<(CredentialMetadata Metadata, string Reason)>();
+        try
+        {
+            int done = 0;
+            foreach (var meta in candidates)
+            {
+                SecretActionContext.Check();
+                try
+                {
+                    using var record = OpenRecord(meta.RecordId, lease);
+                    hashes.Add((meta, SHA256.HashData(record.PasswordUtf8.Span)));
+                }
+                catch (VaultPinException)
+                {
+                    skipped.Add((meta, "Wrong PIN entered."));
+                }
+                catch (VaultPinLockoutException)
+                {
+                    skipped.Add((meta, "PIN entry is temporarily locked out."));
+                }
+                done++;
+                progress?.Invoke(done, candidates.Count);
+            }
+            return PasswordReuseReport.Evaluate(hashes, skipped);
+        }
+        finally
+        {
+            foreach ((_, byte[] hash) in hashes)
+                CryptographicOperations.ZeroMemory(hash);
+        }
+    }
+
     private SecretRecord OpenAuthorizedRecord(LocalVaultSnapshot vault, CredentialFile record, SecretBuffer master,
-        SecretOperationLease.Lease lease, CancellationToken cacheSession = default, SecretBuffer? exportCardKey = null)
+        SecretOperationLease.Lease lease, CancellationToken cacheSession = default, SecretBuffer? exportCardKey = null,
+        bool requireTypedPin = false)
     {
         string vaultId = vault.Identity.VaultId;
         PinLockout.RequireNotLocked(vaultId, record.RecordId);
@@ -758,7 +811,7 @@ public sealed class AppController : IDisposable
         SecretRecord opened;
         try
         {
-            var cached = pins.Snapshot(scope);
+            var cached = requireTypedPin ? [] : pins.Snapshot(scope);
             try
             {
                 opened = OpenFromSnapshot(vault, record, master, lease, cached, exportCardKey);
@@ -786,7 +839,8 @@ public sealed class AppController : IDisposable
             return CompleteRecordOpen(opened, () =>
             {
                 PinLockout.RecordSuccess(vaultId, record.RecordId);
-                SessionSecurity.TryRunWhileCurrent(cacheSession, () => pins.Add(typed, scope));
+                if (!requireTypedPin)
+                    SessionSecurity.TryRunWhileCurrent(cacheSession, () => pins.Add(typed, scope));
             });
         }
         return CompleteRecordOpen(opened, () => PinLockout.RecordSuccess(vaultId, record.RecordId));
@@ -845,12 +899,14 @@ public sealed class AppController : IDisposable
         };
         try
         {
-            // Tags ride the signature-verified file metadata, not the
-            // sealed plaintext; copy them onto the opened record.
+            // Tags and the age-limit override ride the
+            // signature-verified file metadata, not the sealed
+            // plaintext; copy them onto the opened record.
             var opened = CheckedOpen(component, context, lease, candidates, master, exportCardKey);
             try
             {
                 opened.Tags = new List<string>(f.Metadata.Tags);
+                opened.PasswordMaxAgeDays = f.Metadata.PasswordMaxAgeDays;
                 return opened;
             }
             catch
@@ -932,7 +988,8 @@ public sealed class AppController : IDisposable
                             Tags = input.Tags is null ? (old?.Metadata.Tags ?? new()) : TagNames.Normalize(input.Tags),
                             Created = input.Created.ToString("O"),
                             Modified = input.Modified.ToString("O"),
-                            PasswordChanged = input.PasswordChanged.ToString("O")
+                            PasswordChanged = input.PasswordChanged.ToString("O"),
+                            PasswordMaxAgeDays = input.IsSecureNote ? old?.Metadata.PasswordMaxAgeDays : input.PasswordMaxAgeDays
                         }
                     };
                     CredentialSigner.SignDual(f, sign, pq);
@@ -1117,23 +1174,68 @@ public sealed class AppController : IDisposable
         return VaultMnemonic.ToPhrase(master.Span);
     }
 
-    public void Export(string path)
+    public bool Export(string path)
     {
         using var operation = BeginCertificateWrite();
-        if (Path.GetFullPath(path).Equals(Path.GetFullPath(Store.FilePath), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Choose a separate export file.");
+        RequireSeparateExportPath(path);
         using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
         using RSA sign = PrivateKey(SignCert) ?? throw new InvalidOperationException("Signing key missing.");
         using RSA? recovery = OpenConfiguredRecoveryPublicKey();
         var vault = Store.Load();
         MLDsa? pq = vault.Identity.IsPqEnrolled ? PqSigningKey() : null;
-        VaultTransfer.Export(path, vault, enc, sign, recovery, pq);
+        string? recoveryId = recovery is null ? null : CertificateSelector.KeyIdForCertificate(RecoveryCert!);
+        bool recoveryIncluded = recoveryId is not null && vault.Records.All(record =>
+            record.Sealed.KeyId == recoveryId || record.Sealed.RecoveryKeyId == recoveryId);
+        var protection = vault.Hardware?.Mode == VaultHardwareBinding.Tpm ? BackupProtection.Tpm : BackupProtection.Card;
+        string fingerprint = VaultTransfer.Export(path, vault, enc, sign, recovery, pq);
+        return backups.RecordExport(new(vault.Identity.VaultId, fingerprint, DateTimeOffset.UtcNow,
+            protection, recoveryIncluded, pq is not null));
+    }
+
+    private void RequireSeparateExportPath(string path)
+    {
+        string fullPath = Path.GetFullPath(path);
+        if (fullPath.Equals(Path.GetFullPath(Store.FilePath), StringComparison.OrdinalIgnoreCase) || backups.OwnsPath(fullPath))
+            throw new InvalidOperationException("Choose a separate export file.");
+    }
+
+    internal BackupStatus? GetBackupStatus()
+    {
+        SessionSecurity.RequireUnlocked();
+        return backups.Read(Store.Load().Identity.VaultId);
+    }
+
+    internal BackupVerification VerifyBackup(LocalVaultSnapshot candidate, SecretBuffer master, PortableArchive? portable,
+        string fingerprint, CancellationToken session)
+    {
+        session.ThrowIfCancellationRequested();
+        using var operation = SessionSecurity.BeginOperation(out var current);
+        if (current != session)
+            throw new OperationCanceledException();
+        using var lease = Lease.Acquire();
+        ValidateImportCandidate(candidate, master);
+        foreach (var record in candidate.Records)
+        {
+            SecretActionContext.Check();
+            using var exportKey = portable?.OpenRecordKey(record.RecordId, record.RecordVersion, record.Sealed.KeyId);
+            using var opened = OpenAuthorizedRecord(candidate, record, master, lease, exportCardKey: exportKey,
+                requireTypedPin: true);
+        }
+        SecretActionContext.Check();
+        if (Store.Load().Identity.VaultId != candidate.Identity.VaultId)
+            return new(candidate.Records.Count, false, false);
+        var result = backups.RecordVerification(candidate.Identity.VaultId, fingerprint, candidate.Records.Count, DateTimeOffset.UtcNow);
+        SecretActionContext.Check();
+        return result;
     }
 
     public LocalVaultSnapshot ReadImport(string path) => ReadImport(path,
         SignCert ?? throw new InvalidOperationException("Select the trusted source signing certificate."));
 
     internal LocalVaultSnapshot ReadImport(string path, X509Certificate2 sourceSigner, X509Certificate2? sourceCard = null)
+        => ReadImport(LocalVaultStore.ReadBounded(path), sourceSigner, sourceCard);
+
+    internal LocalVaultSnapshot ReadImport(byte[] data, X509Certificate2 sourceSigner, X509Certificate2? sourceCard = null)
     {
         RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
@@ -1145,22 +1247,25 @@ public sealed class AppController : IDisposable
                 throw new CryptographicException("The selected import recipient must be a PKI card.");
             RequireKeyMonitoring(sourceCard);
             using RSA key = sourceCard.GetRSAPrivateKey() ?? throw new CryptographicException("The source card is unavailable.");
-            return VaultTransfer.Read(path, key, sign);
+            return VaultTransfer.Read(data, key, sign);
         }
         try
         {
             using RSA key = PrivateKey(EncCert) ?? throw new CryptographicException("Decryption key missing.");
-            return VaultTransfer.Read(path, key, sign);
+            return VaultTransfer.Read(data, key, sign);
         }
         catch (CryptographicException)when (RecoveryCert is not null)
         {
             RequireKeyMonitoring(RecoveryCert);
             using RSA recovery = RecoveryCert.GetRSAPrivateKey() ?? throw new InvalidOperationException();
-            return VaultTransfer.Read(path, recovery, sign);
+            return VaultTransfer.Read(data, recovery, sign);
         }
     }
 
     internal LocalVaultSnapshot ReadImportV3(string path, X509Certificate2 sourceSigner, string expectedPqKeyId, X509Certificate2? sourceCard = null)
+        => ReadImportV3(LocalVaultStore.ReadBounded(path), sourceSigner, expectedPqKeyId, sourceCard);
+
+    internal LocalVaultSnapshot ReadImportV3(byte[] data, X509Certificate2 sourceSigner, string expectedPqKeyId, X509Certificate2? sourceCard = null)
     {
         RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
@@ -1172,18 +1277,18 @@ public sealed class AppController : IDisposable
                 throw new CryptographicException("The selected import recipient must be a PKI card.");
             RequireKeyMonitoring(sourceCard);
             using RSA key = sourceCard.GetRSAPrivateKey() ?? throw new CryptographicException("The source card is unavailable.");
-            return VaultTransfer.ReadV3(path, key, sign, expectedPqKeyId);
+            return VaultTransfer.ReadV3(data, key, sign, expectedPqKeyId);
         }
         try
         {
             using RSA key = PrivateKey(EncCert) ?? throw new CryptographicException("Decryption key missing.");
-            return VaultTransfer.ReadV3(path, key, sign, expectedPqKeyId);
+            return VaultTransfer.ReadV3(data, key, sign, expectedPqKeyId);
         }
         catch (CryptographicException)when (RecoveryCert is not null)
         {
             RequireKeyMonitoring(RecoveryCert);
             using RSA recovery = RecoveryCert.GetRSAPrivateKey() ?? throw new InvalidOperationException();
-            return VaultTransfer.ReadV3(path, recovery, sign, expectedPqKeyId);
+            return VaultTransfer.ReadV3(data, recovery, sign, expectedPqKeyId);
         }
     }
 
@@ -1257,37 +1362,45 @@ public sealed class AppController : IDisposable
         pins.Clear();
     }
 
-    public void ExportPortable(string path, SecretBuffer exportSecret, ExportSecretKind kind)
+    public bool ExportPortable(string path, SecretBuffer exportSecret, ExportSecretKind kind)
     {
         using var operation = BeginCertificateWrite();
         var vault = Store.Load();
         if (RequiresHardwareEnrollment && vault.Hardware?.Mode != VaultHardwareBinding.Tpm)
             throw new InvalidOperationException("Portable export is available for TPM-backed vaults. Card vaults move with their card or recovery card.");
-        if (Path.GetFullPath(path).Equals(Path.GetFullPath(Store.FilePath), StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Choose a separate export file.");
+        RequireSeparateExportPath(path);
         using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
         using RSA sign = PrivateKey(SignCert) ?? throw new InvalidOperationException("Signing key missing.");
         using RSA? recovery = OpenConfiguredRecoveryPublicKey();
         MLDsa? pq = vault.Identity.IsPqEnrolled ? PqSigningKey() : null;
-        VaultTransfer.ExportPortable(path, vault, enc, sign, recovery, OpenPrivateKey, exportSecret, kind, pq);
+        string fingerprint = VaultTransfer.ExportPortable(path, vault, enc, sign, recovery, OpenPrivateKey, exportSecret, kind, pq);
+        var protection = kind == ExportSecretKind.GeneratedCode ? BackupProtection.GeneratedCode : BackupProtection.Password;
+        return backups.RecordExport(new(vault.Identity.VaultId, fingerprint, DateTimeOffset.UtcNow,
+            protection, false, pq is not null));
     }
 
     internal PortableArchive ReadPortableImport(string path, X509Certificate2 sourceSigner, SecretBuffer exportSecret)
+        => ReadPortableImport(LocalVaultStore.ReadBounded(path), sourceSigner, exportSecret);
+
+    internal PortableArchive ReadPortableImport(byte[] data, X509Certificate2 sourceSigner, SecretBuffer exportSecret)
     {
         RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
         using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
         VaultSignatures.RequireRsaSize(sign.KeySize);
-        return VaultTransfer.ReadPortable(path, exportSecret, sign);
+        return VaultTransfer.ReadPortable(data, exportSecret, sign);
     }
 
     internal PortableArchive ReadPortableImportV4(string path, X509Certificate2 sourceSigner, SecretBuffer exportSecret, string expectedPqKeyId)
+        => ReadPortableImportV4(LocalVaultStore.ReadBounded(path), sourceSigner, exportSecret, expectedPqKeyId);
+
+    internal PortableArchive ReadPortableImportV4(byte[] data, X509Certificate2 sourceSigner, SecretBuffer exportSecret, string expectedPqKeyId)
     {
         RequireSelectedKeyMonitoring();
         using var operation = SessionSecurity.BeginOperation();
         using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
         VaultSignatures.RequireRsaSize(sign.KeySize);
-        return VaultTransfer.ReadPortableV4(path, exportSecret, sign, expectedPqKeyId);
+        return VaultTransfer.ReadPortableV4(data, exportSecret, sign, expectedPqKeyId);
     }
 
     public void ImportPortable(PortableArchive archive, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null, SecretOperationLease.Lease? lease = null)
@@ -1343,6 +1456,234 @@ public sealed class AppController : IDisposable
             ClearPqKey();
         }
         pins.Clear();
+    }
+
+    public sealed record MergeApplyResult(int Imported, int Replaced, int KeptBoth, int Skipped);
+
+    // Selective recovery from a standard archive snapshot: applies
+    // only the chosen incoming records into the live vault, which
+    // keeps its identity. Each applied record is opened with its
+    // own PIN and resealed to the destination vault. Atomic: any
+    // failure leaves the live vault unchanged.
+    public MergeApplyResult MergeStandard(LocalVaultSnapshot candidate, SecretBuffer sourceMaster,
+        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null) =>
+        MergeCore(candidate, sourceMaster, null, choices, progress);
+
+    // Selective recovery from a portable archive. Same guarantees
+    // as MergeStandard; record keys come from the export secret.
+    public MergeApplyResult MergePortable(PortableArchive archive, SecretBuffer sourceMaster,
+        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null) =>
+        MergeCore(archive.Snapshot, sourceMaster, archive, choices, progress);
+
+    private MergeApplyResult MergeCore(LocalVaultSnapshot candidate, SecretBuffer sourceMaster,
+        PortableArchive? portable, IReadOnlyList<MergeChoice> choices, Action<int, int>? progress)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+        ArgumentNullException.ThrowIfNull(sourceMaster);
+        ArgumentNullException.ThrowIfNull(choices);
+        RequireSelectedKeyMonitoring();
+        using var operation = BeginCertificateWrite(out var session);
+        ValidateImportCandidate(candidate, sourceMaster);
+        if (!Store.Exists)
+            throw new InvalidOperationException("Selective recovery needs an existing vault.");
+        var preview = VaultMerge.Compare(Store.Load(), candidate);
+        var plan = VaultMerge.ValidatePlan(preview, choices);
+        var wanted = plan.Where(p => p.Action != MergeResolution.Skip).ToList();
+        using var lease = Lease.Acquire();
+        using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+        using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+        using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+        string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+        ApplyPinCacheLifetime();
+        return Store.MergeWithBackup(live =>
+        {
+            var fresh = VaultMerge.Compare(live, candidate);
+            if (fresh.Count != preview.Count || fresh.Zip(preview).Any(pair =>
+                pair.First.RecordId != pair.Second.RecordId || pair.First.Status != pair.Second.Status))
+                throw new InvalidOperationException("The vault changed during preview. Reopen the recovery preview.");
+            if (live.Identity.SigningKeyId != signer || live.RevokedKeys.Contains(signer))
+                throw new CryptographicException("The enrolled signing authority is unavailable.");
+            if (live.RevokedKeys.Contains(candidate.Identity.SigningKeyId))
+                throw new InvalidDataException("The archive signer is revoked on this computer.");
+            using var destMaster = Store.Master(live);
+            MLDsa? pq = PqKeyForSeal(live);
+            bool sameVault = live.Identity.VaultId.Equals(candidate.Identity.VaultId, StringComparison.Ordinal);
+            int imported = 0, replaced = 0, keptBoth = 0, done = 0;
+            foreach (var step in wanted)
+            {
+                SecretActionContext.Check();
+                var file = candidate.Records.Single(r => r.RecordId == step.RecordId);
+                using var exportKey = portable?.OpenRecordKey(file.RecordId, file.RecordVersion, file.Sealed.KeyId);
+                using var opened = OpenAuthorizedRecord(candidate, file, sourceMaster, lease, session, exportKey);
+                bool keepBoth = step.Action == MergeResolution.KeepBoth;
+                string targetId = keepBoth ? Guid.NewGuid().ToString("N") : file.RecordId;
+                var input = new SecretInput
+                {
+                    RecordId = targetId,
+                    RecordVersion = keepBoth ? 1 : file.RecordVersion,
+                    IsSecureNote = opened.IsSecureNote,
+                    Name = opened.Name,
+                    Url = opened.Url,
+                    Username = opened.Username,
+                    Tags = new List<string>(opened.Tags),
+                    PasswordMaxAgeDays = opened.PasswordMaxAgeDays,
+                    Created = opened.Created,
+                    Modified = opened.Modified,
+                    PasswordChanged = opened.PasswordChanged,
+                };
+                try
+                {
+                    input.PasswordUtf8 = opened.PasswordUtf8.Clone();
+                    input.NotesUtf8 = opened.NotesUtf8.Clone();
+                    input.PinUtf8 = opened.PinUtf8.Clone();
+                    opened.Mfa.CopyTo(input.Mfa);
+                    var component = RecordCrypto.SealRecord(input, live.Identity.UserId, live.Identity.VaultId, wrap,
+                        CertificateSelector.KeyIdForCertificate(EncCert!), recovery,
+                        RecoveryCert is null ? null : CertificateSelector.KeyIdForCertificate(RecoveryCert), destMaster);
+                    try
+                    {
+                        var merged = new CredentialFile
+                        {
+                            Version = CredentialStore.CredentialFileVersion,
+                            RecordId = targetId,
+                            RecordVersion = input.RecordVersion,
+                            Sealed = SealedRecordDto.FromSealedComponent(component.Sealed),
+                            Metadata = new CredentialMetadata
+                            {
+                                RecordId = targetId,
+                                RecordVersion = input.RecordVersion,
+                                RecordType = input.IsSecureNote ? "secure-note" : null,
+                                Name = input.IsSecureNote ? "Secure note" : input.Name,
+                                Url = input.IsSecureNote ? "" : input.Url,
+                                Username = input.IsSecureNote ? "" : input.Username,
+                                Tags = TagNames.Normalize(input.Tags),
+                                Created = input.Created.ToString("O"),
+                                Modified = input.Modified.ToString("O"),
+                                PasswordChanged = input.PasswordChanged.ToString("O"),
+                                PasswordMaxAgeDays = input.IsSecureNote ? null : input.PasswordMaxAgeDays,
+                            },
+                        };
+                        CredentialSigner.SignDual(merged, sign, pq);
+                        live.Records.RemoveAll(r => r.RecordId == targetId);
+                        live.Records.Add(merged);
+                        live.RevokedCopies.Remove(targetId);
+                        SessionSecurity.TryRunWhileCurrent(session, () => pins.Add(input.PinUtf8, PinScope(live.Identity.VaultId, merged)));
+                    }
+                    finally
+                    {
+                        component.Sealed.Clear();
+                    }
+                }
+                finally
+                {
+                    input.Clear();
+                }
+                if (step.Action == MergeResolution.Import) imported++;
+                else if (step.Action == MergeResolution.Replace) replaced++;
+                else keptBoth++;
+                done++;
+                progress?.Invoke(done, wanted.Count);
+            }
+            if (sameVault)
+                foreach (string key in candidate.RevokedKeys)
+                    if (!live.RevokedKeys.Contains(key))
+                        live.RevokedKeys.Add(key);
+            return new MergeApplyResult(imported, replaced, keptBoth, plan.Count - wanted.Count);
+        });
+    }
+
+    // Batch import of validated CSV entries as new password
+    // records sharing one user-chosen batch PIN. Atomic with a
+    // pre-import backup; pre-validated sizes keep seal-time
+    // failures unreachable, and any failure leaves the vault
+    // unchanged.
+    public int ImportCsv(IReadOnlyList<CsvEntry> entries, SecretBuffer batchPin, Action<int, int>? progress = null)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(batchPin);
+        if (entries.Count == 0)
+            throw new ArgumentException("No CSV entries to import.", nameof(entries));
+        RecordPin.ValidatePin(batchPin.Span);
+        RequireSelectedKeyMonitoring();
+        using var operation = BeginCertificateWrite(out var session);
+        using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+        using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+        using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+        string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+        ApplyPinCacheLifetime();
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return Store.MergeWithBackup(live =>
+        {
+            if (live.Identity.SigningKeyId != signer || live.RevokedKeys.Contains(signer))
+                throw new CryptographicException("The enrolled signing authority is unavailable.");
+            if (live.Records.Count + entries.Count > Pwv2Limits.MaxRecords)
+                throw new InvalidDataException("Importing these entries would exceed the vault record limit.");
+            using var master = Store.Master(live);
+            MLDsa? pq = PqKeyForSeal(live);
+            int done = 0;
+            foreach (var entry in entries)
+            {
+                SecretActionContext.Check();
+                var input = new SecretInput
+                {
+                    RecordId = Guid.NewGuid().ToString("N"),
+                    RecordVersion = 1,
+                    IsSecureNote = false,
+                    Name = entry.Name,
+                    Url = entry.Url,
+                    Username = entry.Username,
+                    Tags = new List<string>(entry.Tags),
+                    Created = now,
+                    Modified = now,
+                    PasswordChanged = now,
+                };
+                try
+                {
+                    input.PasswordUtf8 = SecretBuffer.FromText(entry.Password);
+                    input.NotesUtf8 = SecretBuffer.FromText(entry.Notes);
+                    input.PinUtf8 = batchPin.Clone();
+                    var component = RecordCrypto.SealRecord(input, live.Identity.UserId, live.Identity.VaultId, wrap,
+                        CertificateSelector.KeyIdForCertificate(EncCert!), recovery,
+                        RecoveryCert is null ? null : CertificateSelector.KeyIdForCertificate(RecoveryCert), master);
+                    try
+                    {
+                        var file = new CredentialFile
+                        {
+                            Version = CredentialStore.CredentialFileVersion,
+                            RecordId = input.RecordId,
+                            RecordVersion = input.RecordVersion,
+                            Sealed = SealedRecordDto.FromSealedComponent(component.Sealed),
+                            Metadata = new CredentialMetadata
+                            {
+                                RecordId = input.RecordId,
+                                RecordVersion = input.RecordVersion,
+                                Name = input.Name,
+                                Url = input.Url,
+                                Username = input.Username,
+                                Tags = TagNames.Normalize(input.Tags),
+                                Created = input.Created.ToString("O"),
+                                Modified = input.Modified.ToString("O"),
+                                PasswordChanged = input.PasswordChanged.ToString("O"),
+                            },
+                        };
+                        CredentialSigner.SignDual(file, sign, pq);
+                        live.Records.Add(file);
+                        SessionSecurity.TryRunWhileCurrent(session, () => pins.Add(input.PinUtf8, PinScope(live.Identity.VaultId, file)));
+                    }
+                    finally
+                    {
+                        component.Sealed.Clear();
+                    }
+                }
+                finally
+                {
+                    input.Clear();
+                }
+                done++;
+                progress?.Invoke(done, entries.Count);
+            }
+            return entries.Count;
+        });
     }
 
     internal void ImportFresh(LocalVaultSnapshot candidate, SecretBuffer master, VaultHardwareBinding hardware) =>
@@ -1611,6 +1952,7 @@ public sealed class AppController : IDisposable
             {
                 input.PasswordUtf8 = record.PasswordUtf8.Clone();
                 input.NotesUtf8 = record.NotesUtf8.Clone();
+                record.Mfa.CopyTo(input.Mfa);
                 input.PinUtf8 = record.PinUtf8.Clone();
                 var component = RecordCrypto.SealRecord(input, candidate.Identity.UserId, candidate.Identity.VaultId, wrap, CertificateSelector.KeyIdForCertificate(EncCert!), recovery, RecoveryCert is null ? null : CertificateSelector.KeyIdForCertificate(RecoveryCert), master);
                 try

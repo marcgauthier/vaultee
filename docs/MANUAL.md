@@ -33,7 +33,7 @@ When no vault exists in `%LOCALAPPDATA%\Vaultee\vault.vlt`, choose **PKI card vi
 
 - **PKI card via USB reader.** Insert your card, refresh the certificate list if needed, and choose its encryption and signing certificates. A certificate that supports both roles can be selected twice. Keep only the primary card inserted when creating or unlocking the vault. Windows handles the card PIN prompt.
 - **TPM-backed private store.** Vaultee checks for TPM 2.0 and asks you to enter and confirm a six-digit vault PIN. Windows creates the non-exportable key and its certificate under your user account. This PIN is separate from Windows Hello and the PIN on each record.
-- Both methods support an optional independent PKI recovery certificate. Choose **Create vault** to start a new vault — Vaultee shows the **12-word Recovery Sheet** after creation — or **Import vault…** to restore an encrypted export: Vaultee first enrolls the destination hardware selected above, then walks through the same [Import encrypted vault](#import-encrypted-vault) steps. An import keeps the source vault's recovery phrase and record PINs, so no new recovery sheet is shown.
+- Both methods support an optional independent PKI recovery certificate. Choose **Create vault** to start a new vault and display its **12-word Recovery Sheet**. Choose **Restore from backup…** to enroll the selected destination hardware and restore an encrypted export using the [Import encrypted vault](#import-encrypted-vault) steps. A restore keeps the source vault's recovery phrase and record PINs.
 
 Vault creation requires usable hardware. An existing file with an unsupported format or missing enrollment is left in place. New vaults also get a post-quantum signing key (ML-DSA-65) when this computer supports it; otherwise the setup window says so and the vault uses classical signatures only.
 
@@ -123,7 +123,26 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
 - **Portable files**: after step 2, Vaultee detects a portable (version 2 or 4) archive and asks for its 12-word export code or export password instead of a card. The recovery phrase, per-record resealing to the destination hardware, backup, and confirmation work as above. No password-derived material remains in the imported vault.
 - **Post-quantum archives**: exports from PQ-enrolled vaults use envelope versions 3 (standard) and 4 (portable) with dual RSA + ML-DSA signatures. Before reading one, Vaultee shows the archive's 64-character PQ fingerprint: confirm it against the source computer's **Settings** fingerprint through a trusted source, as with the signing certificate. On computers without ML-DSA support these archives cannot be imported; version 1 and 2 archives still work everywhere.
 - **Safety & trust**: Vaultee verifies archive signatures with the source certificate you independently trust. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
-- **Fresh installs**: with no local vault yet, start from the first-run window's **Import vault…** instead of the File menu. The steps above apply, except the imported vault is enrolled to the hardware you select during setup and no `.before-import-*` backup is written (there is nothing to back up).
+- **Fresh installs** use **Restore from backup…** in the first-run window. The restored vault is enrolled to the hardware you select during setup.
+
+### Recover selected entries…
+Recovers chosen entries from a `.vaultee` archive into the current vault without replacing it. The archive, signer, and recovery-phrase checks work exactly as in **Import encrypted vault…**, but instead of a replacement confirmation Vaultee shows a preview comparing the archive against your vault:
+- **Rows**: `New` (only in the archive), `Conflict` (same entry changed on one or both sides, with both versions shown), and `Identical` (byte-equal, auto-skipped). Entries from a revoked signer are `Blocked` and cannot be selected.
+- **Choices**: Uncheck rows to skip them. New rows import; conflicts resolve per row to **Take incoming**, **Keep both copies** (the incoming copy gets a fresh id), or **Skip** via the **Action…** button or right-click.
+- **Apply**: Only applied entries request their record PINs. Each is resealed to this vault and keeps its PIN; the live vault keeps its identity, a `.before-import-*` backup is saved first, and applying is all-or-nothing — a cancelled PIN or failure leaves the vault unchanged.
+
+### Import from CSV…
+Imports password entries from a local `.csv` file (for example, an export from another manager). The first row must be a header naming each column; comma, semicolon, and tab separators are detected automatically.
+- **Map columns**: Match each header to Name (required), Password (required), App/URL, Username, Notes, or Tags, or ignore it. Common header names are pre-mapped.
+- **Review entries**: New rows default to selected; rows duplicating an existing Name/Username/URL default to unselected but may still import as separate entries. Invalid rows (missing name/password, overlong fields, bad tags) are listed with row numbers and reasons, never values.
+- **Batch PIN**: All imported entries share one PIN you set next, after an explicit warning — sharing is weaker than individual PINs, so use **Change PIN…** afterwards for entries that deserve their own. Saving is atomic with a `.before-import-*` backup.
+- **Afterwards**: Delete the CSV file; it holds plaintext passwords and Vaultee cannot protect it.
+
+### Backup status…
+
+Open **File → Backup status…** while the vault is unlocked. It shows the last successfully recorded export for this vault on this PC, the materials needed for restore, and when all records in that export were last verified.
+
+Choose **Verify backup…** and select the encrypted `.vaultee` file. Supply the trusted signer and the required recovery materials. Vaultee opens each record individually and checks each record PIN with its normal retry limits. A moved or renamed copy can update the latest export's status if the file contents match. The check leaves the live vault intact. A separate-profile or replacement-PC restore additionally tests destination enrollment and saving.
 
 ### Recovery sheet…
 Displays your vault's current **12-word recovery phrase** together with a scannable **QR code**.
@@ -132,9 +151,15 @@ Displays your vault's current **12-word recovery phrase** together with a scanna
 - **Note**: The recovery phrase protects the vault master key; opening individual records still requires each record's smart-card/recovery key and 6-digit record PIN.
 
 ### Password age report…
-Opens a metadata-only report listing all **passwords** that are past or within the warning window (up to 7 days, or `limit / 4` for shorter limits) of your configured **Password change limit** (default 30 days). Secure notes are excluded. No passwords are decrypted and no PINs are requested to view the report.
-- **Columns**: `Name`, `App/URL`, `Username`, `Changed` (`yyyy-MM-dd`), `Age` (days), and `Status` (`Overdue by N d`, `Due today`, or `Due in N d`), sorted most urgent first.
+Opens a metadata-only report listing all **passwords** that are past or within the warning window (up to 7 days, or `limit / 4` for shorter limits) of their effective change limit: your configured **Password change limit** policy (default 30 days), unless the entry sets its own limit or opts out in **Add password** / **Edit**. Secure notes are excluded. No passwords are decrypted and no PINs are requested to view the report.
+- **Columns**: `Name`, `App/URL`, `Username`, `Changed` (`yyyy-MM-dd`), `Age` (days), `Status` (`Overdue by N d`, `Due today`, or `Due in N d`), and `Limit` (effective days), sorted most urgent first.
 - **Actions**: Select a row and click **Change password…** (or double-click a row) to open that item directly in **Edit** mode (using its normal card + PIN flow). Click **Close** to exit.
+
+### Password reuse check…
+Runs an on-demand scan for passwords used in more than one entry. Vaultee opens each password record once using its normal card + PIN flow (cached PINs apply; missing PINs prompt once per record) and compares password hashes that are cleared immediately and never stored. Secure notes are excluded.
+- **Cancelling** a PIN prompt stops the whole check; a wrong PIN or a PIN lockout skips that record only. Re-run the check afterwards—records opened before a stop stay cached per your PIN cache setting.
+- **Report**: Groups entries that share a password (`Name`, `App/URL`, `Username`, and who else shares it) plus a **Not checked** section naming skipped records and why. No passwords or hashes are shown.
+- **Actions**: Select a row and click **Change password…** (or double-click a row) to open that item directly in **Edit** mode. The report is a snapshot: re-run **File → Password reuse check…** after changing passwords.
 
 ### Save deployment security report…
 Saves a JSON inventory and diagnostic report for deployment/IT review without opening the vault or requesting any PIN.
@@ -153,7 +178,7 @@ Shows the enrolled certificates and configures application preferences saved to 
 | **Post-quantum key** | Read-only | Fingerprint, `Not enrolled`, or `No vault yet` | The vault's ML-DSA signing-key fingerprint for confirming transfer archives. Vaults created where ML-DSA is unsupported show `Not enrolled`. |
 | **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay encrypted in locked memory during an unlocked session. Expiry erases entries in the background. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
 | **Lock after idle minutes** | Integer `1`–`120` | `5` | Minutes of inactivity inside Vaultee before automatically locking and hiding to the tray. Cannot be disabled. |
-| **Password change limit (days)** | Integer `1`–`3650` | `30` | Maximum recommended age for passwords before they appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. |
+| **Password change limit (days)** | Integer `1`–`3650` | `30` | Policy default for the maximum recommended password age before entries appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. Each password can inherit this, set its own day count, or opt out via its **Change limit** field. |
 | **Show password timeout (seconds)** | Integer `1`–`300` | `15` | How long clicking **Show** on a password detail dialog reveals the password before automatically re-masking it. |
 | **Launch at Windows login** | Checkbox | Unchecked | Adds or removes the current-user Windows `Run` startup entry for Vaultee. |
 
@@ -198,6 +223,8 @@ All **Items** menu commands are also available by right-clicking the vault list.
 - When the vault is **locked**, the context menu cannot be opened.
 
 ### Add password
+
+Use **Account MFA** to record whether the account has multi-factor authentication enabled. Choose **Unknown**, **Not enabled**, or **Enabled**. With **Enabled**, select any methods you know and optionally add a short identifying hint, such as a masked email address, the last four digits of a phone number, or the authenticator app and device name. Keep verification codes, authenticator setup secrets, and recovery codes out of this section. View shows the saved details after you unlock the record. Saving **Unknown** or **Not enabled** clears saved methods and hints.
 Opens the **Add password** dialog (screen-capture protected):
 - **Name** *(required)*: Display name for the entry (e.g., `Company Email`).
 - **App/URL** *(optional)*: Application name or website URL (e.g., `https://mail.example.com`).
@@ -208,7 +235,8 @@ Opens the **Add password** dialog (screen-capture protected):
   - **Copy**: Copies the password to the clipboard (30-second auto-clear, excluded from clipboard history/cloud sync).
 - **Notes** *(optional)*: Multiline notes field (press Enter for new lines).
 - **Tags** *(optional)*: Comma- or semicolon-separated group names (e.g., `Work, Lab`). Shown in the groups sidebar; up to 128 tags of 1024 characters each, without commas or semicolons inside a name.
-- **OK**: Prompts you to **Set record PIN**—enter and confirm a **6-digit numeric PIN** (`000000`–`999999`) for this item. A forgotten record PIN cannot be recovered.
+- **Change limit** *(optional)*: Which age reminder applies to this credential — **Use policy default**, **Never remind** (exempt from the age report and tray alert), or a **Custom** day count (`1`–`3650`) for accounts with actual rotation requirements.
+- **OK**: If the password looks weak (short, commonly used, or matching this entry's name, address, or username), Vaultee explains why and offers **Generate…**, **Save anyway**, or **Back to editing**—the warning never blocks saving. Then prompts you to **Set record PIN**—enter and confirm a **6-digit numeric PIN** (`000000`–`999999`) for this item. A forgotten record PIN cannot be recovered.
 
 ### Add secure note
 Opens the **Add secure note** dialog (screen-capture protected):
@@ -232,8 +260,8 @@ Opens the selected item in read-only **View password** or **View secure note** m
 ### Edit
 Opens the selected item in **Replace password** or **Edit secure note** mode.
 - Prompts for the item's 6-digit PIN if not already cached.
-- Lets you modify Name, App/URL, Username, Password (with **Generate…**, **Show**, **Copy**), Notes/Content, or Tags.
-- Saving (`OK`) reuses the record's existing 6-digit PIN automatically, increments the record version, and updates `Password changed` only if the password value actually changed.
+- Lets you modify Name, App/URL, Username, Password (with **Generate…**, **Show**, **Copy**), Notes/Content, Tags, or the password's **Change limit** (policy default, never remind, or custom days).
+- Saving (`OK`) reuses the record's existing 6-digit PIN automatically, increments the record version, and updates `Password changed` only if the password value actually changed. When the password did change and looks weak, the same advisory warning as **Add password** appears before saving.
 
 ### Delete
 Prompts for confirmation (`Yes` / `No`, defaulting to `No`), then removes the selected item(s) from the active vault snapshot and clears any owned clipboard data.
@@ -319,7 +347,7 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 ### Transferring a Vault to Another Computer
 Remote account adoption, server sync, and legacy data migration are not part of Vaultee (any old client data from legacy installations is left untouched and is not automatically migrated). To move a vault to another Windows PC:
 1. Export an encrypted `.vaultee` archive from the source PC (**File → Export encrypted vault…**), and keep the matching encryption/recovery card, record PINs, and 12-word recovery phrase separately.
-2. Install Vaultee on the destination PC. On first launch, choose the destination hardware and **Import vault…** (or use **File → Import encrypted vault…** if a vault already exists there). Keep a verified copy of the source's public signing certificate available for the import picker. For a version 3 or 4 archive, also confirm the shown PQ fingerprint against the source computer's **Settings** fingerprint.
+2. Install Vaultee on the destination PC. On first launch, choose the destination hardware and **Restore from backup…** (or use **File → Import encrypted vault…** if a vault already exists there). Keep a verified copy of the source's public signing certificate available for the import picker. For a version 3 or 4 archive, also confirm the shown PQ fingerprint against the source computer's **Settings** fingerprint.
 3. Import the `.vaultee` file and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
 
 For a TPM-backed vault without a recovery card, use **File → Export portable vault (TPM)…** on the source PC instead of step 1, choosing the generated export code or your own password. On the destination PC, import the portable file directly from first-run setup (choosing TPM-backed storage): enter the export code/password when asked, followed by the source recovery phrase and each record PIN. Records are resealed to the destination TPM during import. Delete the portable file after verifying the import, and keep its code/password stored separately from the file at all times.
@@ -334,6 +362,8 @@ For a TPM-backed vault without a recovery card, use **File → Export portable v
 ## 9. Local Vault & Encrypted Transfer Formats (Technical Reference)
 
 ### Local Snapshot (`vault.vlt`)
+
+MFA details are an optional field inside a sealed password record. Records without the field display **Unknown**. Older VAULTEE builds that predate this field cannot open records containing it or restore archives that require opening those records. Use an updated build when moving an MFA-enabled entry or an entry marked **Not enabled**.
 - The active vault file is a current-user Windows DPAPI blob containing a version-2 `LocalVaultSnapshot` JSON document with fields: `Version`, `Hardware`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`. PQ-enrolled identities additionally carry `PqSigningKeyId`, `PqSigningPublicKey` (base64 raw ML-DSA-65 key), and `RetiredPqSigningKeys` (up to 8).
 - `DeviceMaster` is an independently DPAPI-protected 16-byte vault-master entropy value.
 - `MasterVerifier` is `HMAC-SHA256(master, UTF-8("VAULTEE/MASTER-CHECK/1/" + vaultId))`, allowing Vaultee to validate recovery-phrase entry without decrypting record passwords.

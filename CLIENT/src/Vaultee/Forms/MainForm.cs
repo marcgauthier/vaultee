@@ -143,11 +143,13 @@ public sealed class MainForm : Form
             };
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
-                controller.Export(dlg.FileName);
-                status.Text = "Encrypted export saved.";
+                status.Text = controller.Export(dlg.FileName)
+                    ? "Encrypted export saved."
+                    : "Encrypted export saved. Backup status could not be recorded.";
             }
         });
         Action(file.DropDownItems, "Export portable vault (TPM)…", ExportPortableVault);
+        var backupStatus = (ToolStripMenuItem)file.DropDownItems.Add("Backup status…", null, (_, _) => Run(ShowBackupStatus));
         Action(file.DropDownItems, "Import encrypted vault…", () =>
         {
             if (ImportVault(this, controller))
@@ -156,12 +158,31 @@ public sealed class MainForm : Form
                 RefreshRecords();
             }
         });
+        Action(file.DropDownItems, "Recover selected entries…", () =>
+        {
+            if (!controller.Store.Exists)
+            {
+                status.Text = "Create a vault before recovering entries.";
+                return;
+            }
+            var result = RecoverVault(this, controller);
+            if (result is null)
+            {
+                status.Text = "Recovery cancelled.";
+                return;
+            }
+            clipboard.ClearOwned();
+            RefreshRecords();
+            status.Text = $"Recovery complete · {result.Imported} imported · {result.Replaced} replaced · {result.KeptBoth} kept both · {result.Skipped} skipped.";
+        });
+        Action(file.DropDownItems, "Import from CSV…", ImportCsvFile);
         Action(file.DropDownItems, "Recovery sheet…", () =>
         {
             using var sheet = new RecoverySheetForm(controller.RecoveryPhrase());
             sheet.ShowDialog(this);
         });
         Action(file.DropDownItems, "Password age report…", ShowPasswordAgeReport);
+        Action(file.DropDownItems, "Password reuse check…", ShowPasswordReuseCheck);
         Action(file.DropDownItems, "Save deployment security report…", () =>
         {
             using var dialog = new SaveFileDialog { Filter = "Security report|*.json", DefaultExt = "json", FileName = "Vaultee-security-report.json" };
@@ -216,6 +237,7 @@ public sealed class MainForm : Form
             bool locked = SessionSecurity.IsLocked;
             fileUnlock.Available = locked;
             fileLock.Available = !locked;
+            backupStatus.Enabled = !locked;
         }
         file.DropDownOpening += (_, _) => UpdateFileLockMenu();
         UpdateFileLockMenu();
@@ -305,6 +327,7 @@ public sealed class MainForm : Form
             {
                 input.PasswordUtf8 = record.PasswordUtf8.Clone();
                 input.NotesUtf8 = record.NotesUtf8.Clone();
+                record.Mfa.CopyTo(input.Mfa);
                 input.PinUtf8 = newPin;
                 controller.StageSave(input);
             }
@@ -552,6 +575,82 @@ public sealed class MainForm : Form
             report.ShowDialog(this);
     }
 
+    private void ImportCsvFile()
+    {
+        SessionSecurity.RequireUnlocked();
+        using var picker = new OpenFileDialog { Filter = "CSV files|*.csv", CheckFileExists = true };
+        if (picker.ShowDialog(this) != DialogResult.OK)
+            return;
+        string text;
+        try
+        {
+            if (new FileInfo(picker.FileName).Length > CsvImport.MaxCsvBytes)
+                throw new InvalidDataException($"CSV files larger than {CsvImport.MaxCsvBytes} characters are not supported.");
+            text = File.ReadAllText(picker.FileName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        IReadOnlyList<CsvRow> rows;
+        try
+        {
+            rows = CsvImport.Parse(text);
+        }
+        catch (ArgumentException ex)
+        {
+            MessageBox.Show(this, ex.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (rows.Count < 2)
+        {
+            status.Text = "No entries found in the CSV file.";
+            return;
+        }
+        using var mapping = new CsvMappingForm(rows[0].Fields);
+        if (mapping.ShowDialog(this) != DialogResult.OK || mapping.Mapping is null)
+            return;
+        var preview = CsvImport.BuildPreview(controller.ListRecords(), rows, mapping.Mapping);
+        using var form = new CsvPreviewForm(preview);
+        if (form.ShowDialog(this) != DialogResult.OK || form.Selected is null)
+            return;
+        var selected = form.Selected;
+        if (Confirm($"All {selected.Count} imported entries will share the PIN you set next. Sharing one PIN across entries is weaker than individual PINs; you can set individual PINs afterwards with Change PIN….\n\nContinue with a shared batch PIN?", "Import from CSV", MessageBoxButtons.OKCancel) != DialogResult.OK)
+            return;
+        using var pinDialog = new PinDialog(PinDialogMode.Create, $"CSV import ({selected.Count} entries)");
+        if (pinDialog.ShowDialog(this) != DialogResult.OK || pinDialog.TakeResult() is not { } pin)
+            return;
+        using (pin)
+        {
+            int imported = controller.ImportCsv(selected, pin, (done, total) =>
+                status.Text = $"Importing from CSV… {done}/{total}.");
+            clipboard.ClearOwned();
+            RefreshRecords();
+            status.Text = $"CSV import complete · {imported} imported · {preview.Skipped.Count} skipped.";
+        }
+    }
+
+    private void ShowPasswordReuseCheck()
+    {
+        SessionSecurity.RequireUnlocked();
+        PasswordReuseResult result;
+        try
+        {
+            result = controller.CheckPasswordReuse((done, total) =>
+                status.Text = $"Checking password reuse… {done}/{total}.");
+        }
+        catch (OperationCanceledException)
+        {
+            status.Text = "Reuse check cancelled.";
+            return;
+        }
+        PasswordReuseReportForm? report = null;
+        report = new PasswordReuseReportForm(result, id => Run(() => EditRecord(RecordMode.Edit, id, report), report));
+        using (report)
+            report.ShowDialog(this);
+    }
+
     private void CloseAgeAlert()
     {
         var current = ageAlert;
@@ -789,8 +888,10 @@ public sealed class MainForm : Form
         {
             using var code = VaultTransfer.GenerateExportCode();
             string phrase = VaultMnemonic.ToPhrase(code.Span);
-            controller.ExportPortable(dlg.FileName, code, kind);
-            status.Text = "Portable export saved. Write down the code, then delete the file after importing.";
+            bool recorded = controller.ExportPortable(dlg.FileName, code, kind);
+            status.Text = recorded
+                ? "Portable export saved. Write down the code, then delete the file after importing."
+                : "Portable export saved. Backup status could not be recorded.";
             using var sheet = new RecoverySheetForm(phrase, "Portable export code", "Your export code",
                 "Write it down before closing.",
                 "This code plus the portable file opens your vault on any computer, together with the recovery phrase and each record PIN. " +
@@ -803,13 +904,37 @@ public sealed class MainForm : Form
             using var prompt = new ExportPasswordForm(requireConfirmation: true);
             if (prompt.ShowDialog(this) != DialogResult.OK || prompt.Result is not { } secret)
                 return;
+            bool recorded;
             using (secret)
             {
                 prompt.Result = null;
-                controller.ExportPortable(dlg.FileName, secret, kind);
+                recorded = controller.ExportPortable(dlg.FileName, secret, kind);
             }
-            status.Text = "Portable export saved. Keep the password separate from the file; delete the file after importing.";
+            status.Text = recorded
+                ? "Portable export saved. Keep the password separate from the file; delete the file after importing."
+                : "Portable export saved. Backup status could not be recorded.";
         }
+    }
+
+    private void ShowBackupStatus()
+    {
+        using var dialog = new BackupStatusForm(controller.GetBackupStatus());
+        dialog.VerifyRequested += (_, _) => Run(() =>
+        {
+            if (VerifyBackup(dialog, controller) is not { } result)
+                return;
+            dialog.ShowStatus(controller.GetBackupStatus());
+            dialog.ShowVerification(result);
+        }, dialog);
+        dialog.ShowDialog(this);
+    }
+
+    internal static BackupVerification? VerifyBackup(Form owner, AppController controller, IVaultImportDialogs? dialogs = null)
+    {
+        using var operation = SessionSecurity.BeginOperation(out var session);
+        using var read = ReadImportCandidate(owner, controller, dialogs ?? new VaultImportDialogs());
+        return read is null ? null
+            : controller.VerifyBackup(read.Snapshot, read.Master, read.Portable, read.ShaHex, session);
     }
 
     internal static string ResolveDeploymentReportPath(string fileName, string appDirectory)
@@ -1074,7 +1199,8 @@ public sealed class MainForm : Form
         bool hasCompromisedSigner = false;
         using var record = mode == RecordMode.Add ? null : controller.OpenRecord(recordId!, lease, out hasCompromisedSigner);
         using var dialog = new RecordDialog(mode, record, clipboard, controller.Settings.DefaultPasswordLength, note,
-            controller.Settings.EffectivePasswordRevealSeconds(), hasCompromisedSigner);
+            controller.Settings.EffectivePasswordRevealSeconds(), hasCompromisedSigner,
+            controller.Settings.EffectivePasswordMaxAgeDays());
         if (dialog.ShowDialog(owner ?? this) == DialogResult.OK && dialog.Result is not null)
         {
             controller.StageSave(dialog.Result);
@@ -1099,51 +1225,63 @@ public sealed class MainForm : Form
             (archive, master) => controller.ImportFreshPortable(archive, master, hardware));
     }
 
-    private static bool ImportVaultCore(Form owner, AppController controller, IVaultImportDialogs dialogs,
-        Action<LocalVaultSnapshot, SecretBuffer> import, Action<PortableArchive, SecretBuffer> importPortable)
+    // A decrypted, phrase-verified import source ready for full
+    // replacement, selective recovery, or backup verification.
+    // Owns the master and portable-archive buffers.
+    private sealed record ImportCandidate(LocalVaultSnapshot Snapshot, SecretBuffer Master, PortableArchive? Portable, string ShaHex) : IDisposable
+    {
+        public void Dispose()
+        {
+            Master.Dispose();
+            Portable?.Dispose();
+        }
+    }
+
+    // Shared pre-steps for vault import, selective recovery, and
+    // backup verification: file pick, archive peek, PQ ceremony,
+    // signer pick, archive decrypt/verify, and recovery-phrase
+    // check. Returns null when the user cancels at any prompt;
+    // trust failures throw.
+    private static ImportCandidate? ReadImportCandidate(Form owner, AppController controller, IVaultImportDialogs dialogs)
     {
         string? file = dialogs.SelectFile(owner);
         if (file is null)
-            return false;
-        ExportPeek peek = VaultTransfer.PeekExport(file);
+            return null;
+        var data = LocalVaultStore.ReadBounded(file);
+        using var header = new MemoryStream(data, writable: false);
+        ExportPeek peek = VaultTransfer.PeekExport(header);
         string? expectedPq = null;
         if (peek.Version is 3 or 4)
         {
             PqSignatures.RequireSupported();
-            string fingerprint = VaultTransfer.PeekPqFingerprint(file);
+            header.Position = 0;
+            string fingerprint = VaultTransfer.PeekPqFingerprint(header);
             if (!dialogs.ConfirmPqFingerprint(owner, fingerprint))
-                return false;
+                return null;
             expectedPq = fingerprint;
         }
+        string shaHex = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data));
         if (peek is { Version: 2 or 4, SecretKind: { } portableKind })
         {
             using var portableSigner = dialogs.SelectSigner(owner, controller.SignCert);
             if (portableSigner is null)
-                return false;
+                return null;
             using var secret = dialogs.ReadExportSecret(owner, portableKind);
             if (secret is null)
-                return false;
-            using var archive = peek.Version == 4
-                ? controller.ReadPortableImportV4(file, portableSigner, secret, expectedPq!)
-                : controller.ReadPortableImport(file, portableSigner, secret);
-            using var portableMaster = dialogs.ReadPhrase(owner);
-            if (portableMaster is null)
-                return false;
-            if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(portableMaster.Span, archive.Snapshot.Identity.VaultId), archive.Snapshot.MasterVerifier))
-                throw new InvalidOperationException("Incorrect recovery phrase.");
-            if (!dialogs.ConfirmReplacement(owner, archive.Snapshot, controller.Store.Exists))
-                return false;
-            importPortable(archive, portableMaster);
-            return true;
+                return null;
+            var archive = peek.Version == 4
+                ? controller.ReadPortableImportV4(data, portableSigner, secret, expectedPq!)
+                : controller.ReadPortableImport(data, portableSigner, secret);
+            return ReadRecoveryPhrase(archive.Snapshot, archive);
         }
         using var sourceSigner = dialogs.SelectSigner(owner, controller.SignCert);
         if (sourceSigner is null)
-            return false;
+            return null;
         LocalVaultSnapshot candidate;
         LocalVaultSnapshot ReadStandard(System.Security.Cryptography.X509Certificates.X509Certificate2? card) =>
             peek.Version == 3
-                ? controller.ReadImportV3(file, sourceSigner, expectedPq!, card)
-                : controller.ReadImport(file, sourceSigner, card);
+                ? controller.ReadImportV3(data, sourceSigner, expectedPq!, card)
+                : controller.ReadImport(data, sourceSigner, card);
         try
         {
             candidate = ReadStandard(null);
@@ -1162,7 +1300,7 @@ public sealed class MainForm : Form
                     "Source or recovery card", "Select the card certificate that can decrypt this archive.",
                     System.Security.Cryptography.X509Certificates.X509SelectionFlag.SingleSelection, owner.Handle);
                 if (selected.Count == 0)
-                    return false;
+                    return null;
                 using var sourceCard = selected[0];
                 candidate = ReadStandard(sourceCard);
             }
@@ -1172,15 +1310,73 @@ public sealed class MainForm : Form
                     certificate.Dispose();
             }
         }
-        using var master = dialogs.ReadPhrase(owner);
-        if (master is null)
+        return ReadRecoveryPhrase(candidate, null);
+
+        ImportCandidate? ReadRecoveryPhrase(LocalVaultSnapshot snapshot, PortableArchive? archive)
+        {
+            SecretBuffer? master = null;
+            bool accepted = false;
+            try
+            {
+                master = dialogs.ReadPhrase(owner);
+                if (master is null)
+                    return null;
+                if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(
+                    LocalVaultStore.Verifier(master.Span, snapshot.Identity.VaultId), snapshot.MasterVerifier))
+                    throw new InvalidOperationException("Incorrect recovery phrase.");
+                var result = new ImportCandidate(snapshot, master, archive, shaHex);
+                accepted = true;
+                return result;
+            }
+            finally
+            {
+                if (!accepted)
+                {
+                    master?.Dispose();
+                    archive?.Dispose();
+                }
+            }
+        }
+    }
+
+    private static bool ImportVaultCore(Form owner, AppController controller, IVaultImportDialogs dialogs,
+        Action<LocalVaultSnapshot, SecretBuffer> import, Action<PortableArchive, SecretBuffer> importPortable)
+    {
+        using var read = ReadImportCandidate(owner, controller, dialogs);
+        if (read is null)
             return false;
-        if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
-            throw new InvalidOperationException("Incorrect recovery phrase.");
-        if (!dialogs.ConfirmReplacement(owner, candidate, controller.Store.Exists))
+        if (!dialogs.ConfirmReplacement(owner, read.Snapshot, controller.Store.Exists))
             return false;
-        import(candidate, master);
+        if (read.Portable is null)
+            import(read.Snapshot, read.Master);
+        else
+            importPortable(read.Portable, read.Master);
         return true;
+    }
+
+    // Selective recovery orchestration: reads the archive through
+    // the same verified pre-steps as import, previews
+    // new/conflicting/identical entries, and merges the user's
+    // selection. Null means cancelled or nothing selected; the
+    // live vault keeps its identity either way.
+    internal static AppController.MergeApplyResult? RecoverVault(Form owner, AppController controller, IVaultImportDialogs? dialogs = null)
+    {
+        dialogs ??= new VaultImportDialogs();
+        if (!controller.Store.Exists)
+            return null;
+        using var read = ReadImportCandidate(owner, controller, dialogs);
+        if (read is null)
+            return null;
+        var rows = VaultMerge.Compare(controller.Store.Load(), read.Snapshot);
+        var plan = dialogs.SelectMergePlan(owner, read.Snapshot, rows);
+        if (plan is null)
+            return null;
+        var normalized = VaultMerge.ValidatePlan(rows, plan);
+        if (normalized.All(p => p.Action == MergeResolution.Skip))
+            return null;
+        return read.Portable is null
+            ? controller.MergeStandard(read.Snapshot, read.Master, plan)
+            : controller.MergePortable(read.Portable, read.Master, plan);
     }
 
     protected override void Dispose(bool disposing)

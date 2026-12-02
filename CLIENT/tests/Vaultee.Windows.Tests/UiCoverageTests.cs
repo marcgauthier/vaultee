@@ -19,6 +19,7 @@ internal static class UiCoverageTests
     internal static void Register()
     {
         TestRunner.Add("ui/file-menu-recovery-sheet-shows-words", RecoverySheetMenu);
+        TestRunner.Add("ui/file-menu-backup-status-shows-restore-requirements", BackupStatusMenu);
         TestRunner.Add("ui/file-menu-license-shows-about", LicenseMenu);
         TestRunner.Add("ui/file-menu-generate-password-completes", GenerateMenu);
         TestRunner.Add("ui/file-menu-settings-opens-dialog", SettingsMenu);
@@ -135,6 +136,27 @@ internal static class UiCoverageTests
         if (!driven)
             return new TestFailureException("Expected modal " + typeof(T).Name + " never appeared.");
         return null;
+    }
+
+    private static void BackupStatusMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Export();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        var failure = ClickDrivingModal<BackupStatusForm>(
+            () => MainMenu(main, "File", "Backup status…").PerformClick(),
+            dialog =>
+            {
+                var text = string.Join(" ", Controls(dialog).OfType<Label>().Select(l => l.Text));
+                Assert.True(text.Contains("Not yet verified", StringComparison.Ordinal), "New export status omitted.");
+                Assert.True(text.Contains("Vault recovery phrase, record PINs", StringComparison.Ordinal), "Restore requirements omitted.");
+                Assert.True(Controls(dialog).OfType<Button>().Any(b => b.Text == "Verify backup…"), "Verification action is missing.");
+                Controls(dialog).OfType<Button>().Single(b => b.Text == "Close").PerformClick();
+            });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
     }
 
     private static void RecoverySheetMenu()
@@ -774,7 +796,7 @@ internal static class UiCoverageTests
     {
         Interactive();
         using var f = new WorkflowTests.Fixture();
-        string id = f.Add("change-entry");
+        string id = f.Add("change-entry", withMfa: true);
         using var main = new MainForm(f.Controller);
         f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
         Show(main);
@@ -800,6 +822,7 @@ internal static class UiCoverageTests
         Assert.Equal("Record PIN changed.", Field<Label>(main, "status").Text);
         f.Controller.PinPrompt = _ => throw new TestFailureException("New PIN was not cached.");
         Assert.Equal("synthetic-password", f.Password(id));
+        f.AssertMfa(id);
         f.Controller.Settings.PinCacheMinutes = 0;
         f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
         Assert.Throws<VaultPinException>(() => f.Password(id));
@@ -855,7 +878,7 @@ internal static class UiCoverageTests
             () => new X509Certificate2Collection(), requireHardware: true);
         using var setup = new FirstRunForm(controller);
         var buttons = Controls(setup).OfType<Button>().Select(b => b.Text).ToArray();
-        Assert.True(buttons.Contains("Create vault") && buttons.Contains("Import vault…"), "Hardware setup lacks create/import.");
+        Assert.True(buttons.Contains("Create vault") && buttons.Contains("Restore from backup…"), "Hardware setup lacks create/restore.");
         Assert.False(controller.Store.Exists, "Setup created a vault.");
     }
 

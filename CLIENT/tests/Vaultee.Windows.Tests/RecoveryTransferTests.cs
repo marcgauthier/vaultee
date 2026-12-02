@@ -7,6 +7,7 @@ using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
 using Vaultee.Forms;
+using Vaultee.Services;
 
 namespace Vaultee.Windows.Tests;
 internal static class RecoveryTransferTests
@@ -32,6 +33,274 @@ internal static class RecoveryTransferTests
         TestRunner.Add("recovery-transfer/pq-first-save-adopts-local-key", PqFirstSaveAdoptsLocalKey);
         TestRunner.Add("recovery-transfer/pq-portable-v4-flow", PqPortableV4Flow);
         TestRunner.Add("recovery-transfer/pq-import-unsupported-aborts-before-ceremony", PqImportUnsupportedAborts);
+        TestRunner.Add("recovery-transfer/merge-standard-applies-selection", () => WorkflowTests.WithoutPqSupport(MergeStandardAppliesSelection));
+        TestRunner.Add("recovery-transfer/merge-atomic-on-cancel-and-bad-plan", () => WorkflowTests.WithoutPqSupport(MergeAtomicity));
+        TestRunner.Add("recovery-transfer/merge-portable-reseals-to-destination", () => WorkflowTests.WithoutPqSupport(MergePortableReseals));
+        TestRunner.Add("recovery-transfer/merge-into-pq-vault-dual-signs", MergeIntoPqVaultDualSigns);
+        TestRunner.Add("backup/status-and-standard-verification", () => WorkflowTests.WithoutPqSupport(BackupStatusAndStandardVerification));
+        TestRunner.Add("backup/portable-verification-and-cancellation", () => WorkflowTests.WithoutPqSupport(BackupPortableVerification));
+        TestRunner.Add("backup/status-write-failure-preserves-export", () => WorkflowTests.WithoutPqSupport(BackupStatusWriteFailure));
+        TestRunner.Add("backup/status-recovery-card-covers-every-record", () => WorkflowTests.WithoutPqSupport(BackupRecoveryCoverage));
+        TestRunner.Add("backup/dual-signed-standard-and-portable-verification", BackupPqVerification);
+    }
+
+    private static void BackupStatusAndStandardVerification()
+    {
+        using var f = new WorkflowTests.Fixture();
+        var first = f.Add();
+        f.Add("second");
+        _ = f.Password(first); // Verification must prompt even for an already cached PIN.
+        Assert.Null(f.Controller.GetBackupStatus());
+        string path = f.Export();
+        var original = f.Controller.GetBackupStatus()!;
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))), original.Fingerprint);
+        Assert.Null(original.VerifiedAt);
+        var before = f.Disk();
+
+        string moved = Path.Combine(f.DirectoryPath, "moved.vaultee");
+        File.Copy(path, moved);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = moved, Phrase = f.Phrase };
+        int prompts = 0;
+        f.Controller.PinPrompt = _ => { prompts++; return SecretBuffer.FromText("123456"); };
+        var verified = MainForm.VerifyBackup(owner, f.Controller, dialogs);
+        Assert.Equal(new BackupVerification(2, true, true), verified!.Value);
+        Assert.Equal(2, prompts);
+        Assert.Equal(0, dialogs.Confirmations);
+        Assert.NotNull(f.Controller.GetBackupStatus()!.VerifiedAt);
+        f.Unchanged(before);
+        Assert.Equal(0, Directory.GetFiles(f.DirectoryPath, "*.before-import-*").Length);
+
+        var verifiedStatus = f.Controller.GetBackupStatus();
+        string blockedParent = Path.Combine(f.DirectoryPath, "blocked-parent");
+        File.WriteAllText(blockedParent, "test");
+        Assert.Throws<IOException>(() => f.Controller.Export(Path.Combine(blockedParent, "failure.vaultee")));
+        Assert.Equal(verifiedStatus, f.Controller.GetBackupStatus());
+        f.Export("new-export.vaultee");
+        var latest = f.Controller.GetBackupStatus()!;
+        Assert.Null(latest.VerifiedAt);
+        Assert.Equal(new BackupVerification(2, false, false), MainForm.VerifyBackup(owner, f.Controller, dialogs)!.Value);
+        Assert.Equal(latest, f.Controller.GetBackupStatus());
+
+        var tampered = File.ReadAllBytes(moved);
+        tampered[^1] ^= 1;
+        File.WriteAllBytes(moved, tampered);
+        Assert.Throws<CryptographicException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs));
+        Assert.Equal(latest, f.Controller.GetBackupStatus());
+        string statusPath = Path.Combine(f.DirectoryPath, "backup-status.dat");
+        var corrupt = File.ReadAllBytes(statusPath);
+        corrupt[^1] ^= 1;
+        File.WriteAllBytes(statusPath, corrupt);
+        Assert.Null(f.Controller.GetBackupStatus());
+    }
+
+    private static void BackupPortableVerification()
+    {
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add();
+        using var secret = VaultTransfer.GenerateExportCode();
+        string path = Path.Combine(f.DirectoryPath, "portable-check.vaultee");
+        Assert.True(f.Controller.ExportPortable(path, secret, ExportSecretKind.GeneratedCode), "Export status was not saved.");
+        var initial = f.Controller.GetBackupStatus()!;
+        Assert.Equal(BackupProtection.GeneratedCode, initial.Protection);
+        var before = f.Disk();
+        using var owner = new Form();
+        string code = VaultMnemonic.ToPhrase(secret.Span);
+        var dialogs = new FreshDialogs { File = path, Phrase = f.Phrase, ExportSecret = code };
+        Assert.Null(MainForm.VerifyBackup(owner, f.Controller, new FreshDialogs { File = path, Phrase = f.Phrase }));
+        Assert.Throws<CryptographicException>(() => MainForm.VerifyBackup(owner, f.Controller,
+            new FreshDialogs { File = path, Phrase = f.Phrase, ExportSecret = VaultMnemonic.ToPhrase(new byte[16]) }));
+        Assert.Throws<InvalidOperationException>(() => MainForm.VerifyBackup(owner, f.Controller,
+            new FreshDialogs { File = path, Phrase = VaultMnemonic.ToPhrase(new byte[16]), ExportSecret = code }));
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("654321");
+        Assert.Throws<VaultPinException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs));
+        Assert.Equal(initial, f.Controller.GetBackupStatus());
+        f.Controller.PinPrompt = _ =>
+        {
+            SessionSecurity.Lock();
+            return SecretBuffer.FromText("123456");
+        };
+        try { Assert.Throws<OperationCanceledException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs)); }
+        finally { SessionSecurity.Unlock(() => { }); }
+        Assert.Equal(initial, f.Controller.GetBackupStatus());
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Assert.Equal(new BackupVerification(1, true, true), MainForm.VerifyBackup(owner, f.Controller, dialogs)!.Value);
+        f.Controller.PinPrompt = _ => null;
+        Assert.Throws<OperationCanceledException>(() => f.Password(id));
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("654321");
+        var verifiedStatus = f.Controller.GetBackupStatus();
+        for (int attempt = 0; attempt < 4; attempt++)
+            Assert.Throws<VaultPinException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs));
+        Assert.Throws<VaultPinLockoutException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs));
+        Assert.Throws<VaultPinLockoutException>(() => MainForm.VerifyBackup(owner, f.Controller, dialogs));
+        Assert.Equal(verifiedStatus, f.Controller.GetBackupStatus());
+        f.Unchanged(before);
+        Assert.Equal(0, dialogs.Confirmations);
+    }
+
+    private static void BackupStatusWriteFailure()
+    {
+        using var f = new WorkflowTests.Fixture();
+        Directory.CreateDirectory(Path.Combine(f.DirectoryPath, "backup-status.dat"));
+        string path = Path.Combine(f.DirectoryPath, "still-exported.vaultee");
+        Assert.False(f.Controller.Export(path), "An unwritable backup status was reported as saved.");
+        Assert.True(File.Exists(path), "Failed status write lost a successful export.");
+        Assert.Null(f.Controller.GetBackupStatus());
+        Assert.Equal(0, f.Controller.ReadImport(path).Records.Count);
+    }
+
+    private static void BackupPqVerification()
+    {
+        if (!PqSignatures.IsSupported)
+            throw new TestSkippedException("ML-DSA is unavailable on this Windows test profile.");
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        using var owner = new Form();
+        string standard = f.Export();
+        using var password = SecretBuffer.FromText("synthetic export password");
+        string portable = Path.Combine(f.DirectoryPath, "dual-portable.vaultee");
+
+        Verify(standard, null);
+        Assert.True(f.Controller.ExportPortable(portable, password, ExportSecretKind.UserPassword), "Portable export status was not saved.");
+        Assert.Equal(BackupProtection.Password, f.Controller.GetBackupStatus()!.Protection);
+        Verify(portable, "synthetic export password");
+
+        void Verify(string path, string? exportSecret)
+        {
+            Assert.True(f.Controller.GetBackupStatus()!.RequiresPq, "Dual-signature requirement was lost.");
+            var dialogs = new FreshDialogs { File = path, Phrase = f.Phrase, ExportSecret = exportSecret, ConfirmPq = false };
+            Assert.Null(MainForm.VerifyBackup(owner, f.Controller, dialogs));
+            Assert.Null(f.Controller.GetBackupStatus()!.VerifiedAt);
+            Assert.NotNull(dialogs.SeenPqFingerprint);
+            dialogs.ConfirmPq = true;
+            Assert.Equal(new BackupVerification(1, true, true), MainForm.VerifyBackup(owner, f.Controller, dialogs)!.Value);
+        }
+    }
+
+    private static void BackupRecoveryCoverage()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add("existing");
+        var recovery = f.Certificate("backup-recovery");
+        f.Select(f.Enc, f.Sign, recovery);
+        f.Add("new");
+        f.Export("partial-recovery.vaultee");
+        Assert.False(f.Controller.GetBackupStatus()!.RecoveryCardIncluded, "An older record is missing recovery wrapping.");
+        f.Controller.ResealAll(false);
+        f.Export("complete-recovery.vaultee");
+        Assert.True(f.Controller.GetBackupStatus()!.RecoveryCardIncluded, "Recovery wrapping covers every record.");
+    }
+
+    private static void MergeIntoPqVaultDualSigns()
+    {
+        RequirePqSupported();
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add("pq-entry");
+        string file = f.Export();
+        string sourcePq = f.Controller.Store.Load().Identity.PqSigningKeyId!;
+        var edit = WorkflowTests.Fixture.Input(id, "pq-entry");
+        edit.PasswordUtf8 = SecretBuffer.FromText("live-password");
+        f.Controller.StageSave(edit);
+        using var signerPublic = CertificateSelector.LoadPublicCertificate(f.Sign.RawData);
+        var candidate = f.Controller.ReadImportV3(file, signerPublic, sourcePq);
+        using var master = VaultMnemonic.ToEntropy(f.Phrase);
+        var result = f.Controller.MergeStandard(candidate, master, new[] { new MergeChoice(id, MergeResolution.Replace) });
+        Assert.Equal(1, result.Replaced);
+        Assert.Equal("synthetic-password", f.Password(id));
+        var stored = f.Controller.Store.Load();
+        Assert.True(stored.Records.Single(r => r.RecordId == id).PqSignature is not null, "Merged record lost its PQ signature.");
+    }
+
+    private static void MergeStandardAppliesSelection()
+    {
+        using var f = new WorkflowTests.Fixture();
+        var keep = f.Add("keep");
+        var conflict = f.Add("conflict");
+        var conflict2 = f.Add("conflict2");
+        var archivedOnly = f.Add("archived-only");
+        string file = f.Export();
+        var edit = WorkflowTests.Fixture.Input(conflict, "conflict");
+        edit.PasswordUtf8 = SecretBuffer.FromText("live-password");
+        f.Controller.StageSave(edit);
+        var edit2 = WorkflowTests.Fixture.Input(conflict2, "conflict2");
+        edit2.PasswordUtf8 = SecretBuffer.FromText("live-password");
+        f.Controller.StageSave(edit2);
+        f.Controller.Delete(archivedOnly);
+        var local = f.Add("local-only");
+
+        using var signerPublic = CertificateSelector.LoadPublicCertificate(f.Sign.RawData);
+        var candidate = f.Controller.ReadImport(file, signerPublic);
+        var rows = VaultMerge.Compare(f.Controller.Store.Load(), candidate);
+        Assert.Equal(4, rows.Count);
+
+        using var master = VaultMnemonic.ToEntropy(f.Phrase);
+        var result = f.Controller.MergeStandard(candidate, master, new[]
+        {
+            new MergeChoice(conflict, MergeResolution.Replace),
+            new MergeChoice(conflict2, MergeResolution.KeepBoth),
+            new MergeChoice(archivedOnly, MergeResolution.Import),
+        });
+        Assert.Equal(1, result.Imported);
+        Assert.Equal(1, result.Replaced);
+        Assert.Equal(1, result.KeptBoth);
+        Assert.Equal(1, result.Skipped);
+        Assert.Equal("synthetic-password", f.Password(conflict));
+        Assert.Equal("synthetic-password", f.Password(archivedOnly));
+        Assert.Equal("synthetic-password", f.Password(keep));
+        Assert.Equal("synthetic-password", f.Password(local));
+        Assert.Equal("live-password", f.Password(conflict2));
+        var stored = f.Controller.ListRecords();
+        Assert.Equal(1ul, stored.Single(r => r.RecordId == conflict).RecordVersion);
+        var copies = stored.Where(r => r.Name == "conflict2").ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.Equal("synthetic-password", f.Password(copies.Single(r => r.RecordId != conflict2).RecordId));
+    }
+
+    private static void MergeAtomicity()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Controller.Settings.PinCacheMinutes = 0;
+        var a = f.Add("a");
+        var b = f.Add("b");
+        string file = f.Export();
+        f.Controller.Delete(b);
+        using var signerPublic = CertificateSelector.LoadPublicCertificate(f.Sign.RawData);
+        var candidate = f.Controller.ReadImport(file, signerPublic);
+        var before = f.Disk();
+        using var master = VaultMnemonic.ToEntropy(f.Phrase);
+        f.Controller.PinPrompt = _ => throw new TestFailureException("Prompted during invalid plan.");
+        Assert.Throws<ArgumentException>(() => f.Controller.MergeStandard(candidate, master, new[] { new MergeChoice(a, MergeResolution.Replace) }));
+        f.Unchanged(before);
+        f.Controller.PinPrompt = _ => null;
+        Assert.Throws<OperationCanceledException>(() => f.Controller.MergeStandard(candidate, master, new[] { new MergeChoice(b, MergeResolution.Import) }));
+        f.Unchanged(before);
+    }
+
+    private static void MergePortableReseals()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var id = source.Add("portable-entry");
+        using var code = VaultTransfer.GenerateExportCode();
+        string file = Path.Combine(source.DirectoryPath, "portable.vaultee");
+        source.Controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+        using var destination = new WorkflowTests.Fixture();
+        var local = destination.Add("local-entry");
+        string vaultId = destination.Controller.Store.Load().Identity.VaultId;
+        destination.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        using var signerPublic = CertificateSelector.LoadPublicCertificate(source.Sign.RawData);
+        using var archive = destination.Controller.ReadPortableImport(file, signerPublic, code);
+        using var master = VaultMnemonic.ToEntropy(source.Phrase);
+        var rows = VaultMerge.Compare(destination.Controller.Store.Load(), archive.Snapshot);
+        Assert.Equal(1, rows.Count);
+        Assert.Equal(MergeRowStatus.New, rows[0].Status);
+        var result = destination.Controller.MergePortable(archive, master, new[] { new MergeChoice(id, MergeResolution.Import) });
+        Assert.Equal(1, result.Imported);
+        Assert.Equal("synthetic-password", destination.Password(id));
+        Assert.Equal("synthetic-password", destination.Password(local));
+        var stored = destination.Controller.Store.Load();
+        Assert.Equal(vaultId, stored.Identity.VaultId);
+        Assert.Equal(CertificateSelector.KeyIdForCertificate(destination.Enc),
+            stored.Records.Single(r => r.RecordId == id).Sealed.KeyId);
     }
 
     private static void PqImportUnsupportedAborts()
@@ -297,7 +566,7 @@ internal static class RecoveryTransferTests
         using var recoverySource = new WorkflowTests.Fixture();
         var recoveryCard = recoverySource.Certificate("recovery-card");
         recoverySource.Select(recoverySource.Enc, recoverySource.Sign, recoveryCard);
-        var portableId = recoverySource.Add();
+        var portableId = recoverySource.Add(withMfa: true);
         var portableArchive = recoverySource.Export("tpm-with-recovery.vaultee");
         using var recoveryDestination = new WorkflowTests.Fixture(false);
         var recoveryOnDestination = new X509Certificate2(recoveryCard);
@@ -315,6 +584,7 @@ internal static class RecoveryTransferTests
         Assert.True(recoveryDestination.Certificates.Remove(recoveryOnDestination), "Recovery card was not removed from the destination.");
         recoveryOnDestination.Dispose();
         Assert.Equal("synthetic-password", recoveryDestination.Password(portableId));
+        recoveryDestination.AssertMfa(portableId);
         Assert.Equal(portableId, recoveryDestination.Controller.ReadImport(recoveryDestination.Export()).Records.Single().RecordId);
     }
 
@@ -326,7 +596,7 @@ internal static class RecoveryTransferTests
     private static void TpmPortableCodeRoundtripRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
-        var password = source.Add();
+        var password = source.Add(withMfa: true);
         var note = Guid.NewGuid().ToString("N");
         var input = WorkflowTests.Fixture.Input(note, "note", true);
         input.PinUtf8 = SecretBuffer.FromText("654321");
@@ -344,6 +614,7 @@ internal static class RecoveryTransferTests
         using var master = VaultMnemonic.ToEntropy(source.Phrase);
         destination.Controller.ImportPortable(archive, master);
         Assert.Equal("synthetic-password", destination.Password(password));
+        destination.AssertMfa(password);
         using var lease = destination.Controller.Lease.Acquire();
         using var opened = destination.Controller.OpenRecord(note, lease);
         Assert.True(opened.IsSecureNote, "Secure note type lost in portable import.");
@@ -503,6 +774,7 @@ internal static class RecoveryTransferTests
             SeenExistingVault = existingVault;
             return Confirm;
         }
+        public IReadOnlyList<MergeChoice>? SelectMergePlan(Form owner, LocalVaultSnapshot snapshot, IReadOnlyList<MergeRow> rows) => null;
     }
 
     private static void FreshHardwareImportStandardEmpty() => WorkflowTests.WithoutPqSupport(FreshHardwareImportStandardEmptyRsaOnly);
