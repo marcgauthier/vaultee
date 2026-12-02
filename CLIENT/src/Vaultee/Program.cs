@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Windows.Forms;
+using Microsoft.Win32;
 using Vaultee.Forms;
 using Vaultee.Services;
 
@@ -57,6 +58,7 @@ internal static class Program
         SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
         SessionSecurity.Initialize();
         using var controller = new AppController();
+        controller.RefreshPolicy();
         bool startHidden = options.StartHidden;
         bool requireLogin = controller.Store.Exists;
         // Saved connection preferences alone cannot complete enrollment after
@@ -79,7 +81,16 @@ internal static class Program
             // Existing vaults always start locked so first show confirms certificates on the login form.
             SessionSecurity.Lock();
         }
-        using var idle = new InactivityLock(() => controller.Settings.EffectiveIdleLockMinutes());
+        using var idle = new InactivityLock(() => controller.EffectiveIdleLockMinutes());
+        using var deadline = new SessionDeadline(() => controller.EffectiveMaxSessionSeconds());
+        void OnPolicyChanged()
+        {
+            controller.RefreshPolicy();
+            idle.Poll();
+            deadline.Poll();
+        }
+        using var machinePolicyWatcher = new PolicyWatcher(RegistryHive.LocalMachine, OnPolicyChanged);
+        using var userPolicyWatcher = new PolicyWatcher(RegistryHive.CurrentUser, OnPolicyChanged);
         Application.AddMessageFilter(idle);
         try { Application.Run(new MainForm(controller, showLoginOnStart: requireLogin && !startHidden)); }
         finally { Application.RemoveMessageFilter(idle); }

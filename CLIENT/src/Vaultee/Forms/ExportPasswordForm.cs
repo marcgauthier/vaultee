@@ -35,8 +35,11 @@ public sealed class ExportPasswordForm : SecretForm
         get; set;
     }
 
-    public ExportPasswordForm(bool requireConfirmation)
+    private readonly int _minLength;
+
+    public ExportPasswordForm(bool requireConfirmation, int minLength = MinPasswordLength)
     {
+        _minLength = Math.Clamp(minLength, MinPasswordLength, MaxPasswordLength);
         _requireConfirmation = requireConfirmation;
         FormAppearance.Initialize(this);
         _ = Handle; // Capture exclusion must succeed before populating secret controls.
@@ -55,7 +58,7 @@ public sealed class ExportPasswordForm : SecretForm
         grid.Controls.Add(new Label
         {
             Text = requireConfirmation
-                ? $"Choose an export password of at least {MinPasswordLength} characters. It protects the portable file until it is imported and deleted."
+                ? $"Choose an export password of at least {_minLength} characters. It protects the portable file until it is imported and deleted."
                 : "Enter the export password for the portable file you are importing.",
             AutoSize = true,
             MaximumSize = new Size(420, 0),
@@ -95,9 +98,9 @@ public sealed class ExportPasswordForm : SecretForm
     private void OnOk(object? sender, EventArgs e)
     {
         DialogLifetime.ThrowIfCancellationRequested();
-        if (_txtFirst.Text.Length < MinPasswordLength)
+        if (_requireConfirmation && _txtFirst.Text.Length < _minLength)
         {
-            NotifyError($"The export password must be at least {MinPasswordLength} characters.");
+            NotifyError($"The export password must be at least {_minLength} characters.");
             return;
         }
         if (_requireConfirmation && _txtFirst.Text != _txtSecond.Text)

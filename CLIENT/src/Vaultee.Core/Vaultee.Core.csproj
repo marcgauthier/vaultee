@@ -16,4 +16,5 @@
   <ItemGroup Condition="'$(VaulteeTargetFramework)' == 'net8.0'">
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.15" />
   </ItemGroup>
+  <ItemGroup><Compile Include="Storage/EnterprisePolicy.cs" /></ItemGroup>
 </Project>

@@ -20,6 +20,7 @@ public sealed class RecoverySheetForm : SecretForm
     private const int ModulePixels = 6;
 
     private readonly CancellationToken _session;
+    private readonly bool _allowPrinting;
     private readonly string _printTitle;
     private readonly string _documentName;
     private string? _phrase;
@@ -27,19 +28,20 @@ public sealed class RecoverySheetForm : SecretForm
     private readonly PictureBox _picQr = new() { SizeMode = PictureBoxSizeMode.CenterImage };
     private readonly Label _lblWarn = new() { AutoSize = true, MaximumSize = new Size(550, 0) };
 
-    public RecoverySheetForm(string phrase)
+    public RecoverySheetForm(string phrase, bool allowPrinting = true)
         : this(phrase, "Vault recovery sheet", "Your recovery phrase", "Keep a private copy somewhere safe.",
             "These words, the matching smart card or recovery private key, and each record PIN are required on a new device. " +
             "Store this sheet where only you can reach it. A lost sheet matters only if every " +
             "device copy is also gone — but without any copy, the records stay sealed forever.",
-            "Vaultee vault recovery sheet", "Vaultee recovery sheet")
+            "Vaultee vault recovery sheet", "Vaultee recovery sheet", allowPrinting)
     {
     }
 
     public RecoverySheetForm(string phrase, string title, string heading, string subheading, string warning,
-        string printTitle, string documentName)
+        string printTitle, string documentName, bool allowPrinting = true)
     {
         ArgumentException.ThrowIfNullOrEmpty(phrase);
+        _allowPrinting = allowPrinting;
         _session = SessionSecurity.OperationToken;
         _printTitle = printTitle;
         _documentName = documentName;
@@ -86,7 +88,7 @@ public sealed class RecoverySheetForm : SecretForm
         bottom.Dock = DockStyle.Bottom;
         bottom.Padding = new Padding(20, 8, 20, 16);
         var btnClose = new Button { Text = "Close", DialogResult = DialogResult.OK, Width = 90 };
-        var btnPrint = new Button { Text = "Print…", Width = 90 };
+        var btnPrint = new Button { Text = "Print…", Width = 90, Enabled = allowPrinting };
         btnPrint.Click += OnPrint;
         bottom.Controls.Add(btnClose);
         bottom.Controls.Add(btnPrint);
@@ -182,6 +184,12 @@ public sealed class RecoverySheetForm : SecretForm
 
     private void OnPrint(object? sender, EventArgs e)
     {
+        if (!_allowPrinting)
+        {
+            MessageBox.Show(this, "Printing is disabled by administrative policy (AllowPrinting). Contact your system administrator.",
+                "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         PrintWithConfirmation(doc =>
         {
             using var dialog = new PrintDialog { Document = doc, UseEXDialog = true };

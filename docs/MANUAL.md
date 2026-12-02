@@ -82,6 +82,7 @@ Vaultee automatically locks, cancels active secret operations, closes secret and
 - The configured **inactivity timeout** expires (default **5 minutes** without keyboard/mouse input inside Vaultee).
 - Windows reports that a present **smart card was removed** or that an occupied reader was unplugged. Loss of reader monitoring also locks a session using card-backed or unidentified keys.
 - Windows locks, disconnects, logs off, or suspends.
+- An administrator set `MaxSessionSeconds` and the absolute session length expired, or set `LockOnMinimize` and the window was minimized. See [Enterprise Administrative Policies](#10-enterprise-administrative-policies).
 
 To unlock a card-backed vault again, reconnect the reader, insert the card, and choose **Unlock vault**. If monitoring remains unavailable, confirm that the Windows Smart Card service is running. Vaultee retries monitoring in the background and requires an explicit unlock after monitoring recovers. TPM-backed vaults can unlock without a reader. If the vault locks during first-run setup, reopen Vaultee to continue.
 
@@ -308,7 +309,7 @@ Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and 
 Vaultee persists failed user-entered PIN attempts per record in `%LOCALAPPDATA%\Vaultee\pin-lockout.dat` (DPAPI-protected, storing only hashed record keys—never names or PINs):
 - Only an explicit wrong PIN counts toward failures. Cached PINs apply to a single record seal, including during rotation.
 - If Vaultee reports missing initialized retry state, close it and restore the current `pin-lockout.dat` under the same Windows profile. If unavailable, import a verified portable backup under a clean profile using the original recovery materials.
-- After **5 consecutive failed attempts** on the same record, that record is temporarily locked with escalating cooldowns: **1 minute** (5th failure), **5 minutes** (6th), **15 minutes** (7th), **1 hour** (8th), and **24 hours** (9th+).
+- After **5 consecutive failed attempts** on the same record (administrators can set 3–10 via `MaxFailedUnlockAttempts`), that record is temporarily locked with escalating cooldowns: **1 minute** at the threshold, then **5 minutes**, **15 minutes**, **1 hour**, and **24 hours** per further failure.
 - Other records remain usable while one record is locked out. Entering the correct PIN after the cooldown expires clears the failure counter. Corrupt lockout state files or backwards system-clock jumps fail closed.
 
 ### Issuing-CA Certificate Revocation Checks
@@ -429,3 +430,25 @@ Version 3 extends the version 1 standard envelope and version 4 extends the vers
 
 ### Architecture & Validation Reference
 Vaultee's solution is split into `Vaultee.Core` (cryptography, signing, single-file storage, transfer framing, and reporting) and `Vaultee` (Windows Forms UI, session/tray lifecycle, and controller orchestration). For automated controller, UI, smart-card, and manual validation details, see the [test coverage and execution guide](../CLIENT/tests/README.md).
+
+## 10. Enterprise Administrative Policies
+
+An organization can manage Vaultee through the Windows Registry without a separate application build. Policies live under `HKLM\SOFTWARE\Policies\Vaultee` (machine, highest priority) and `HKCU\SOFTWARE\Policies\Vaultee` (user). Each value resolves individually per setting: a machine value wins over the user value, otherwise the user's own preference in `%LOCALAPPDATA%\Vaultee\local-settings.json` applies, otherwise the built-in default. An absent, mistyped, or out-of-range value means Not Configured and falls through to the next layer. Vaultee loads policies at startup before opening any vault, re-reads them on unlock and before exports and imports, and applies registry changes without restart.
+
+Value types: booleans, durations (seconds), and numeric limits are `REG_DWORD` (`0`/`1` for booleans); URLs and paths are `REG_SZ`; domain and certificate lists are `REG_MULTI_SZ`. All reads use the 64-bit registry view and require no elevation.
+
+Phase 1 enforced settings:
+
+- `MaxIdleLockSeconds` (60–7200): upper bound on the idle-lock timeout. Users may still choose a shorter timeout.
+- `MaxPINCacheSeconds` (0–7200): upper bound on record PIN caching. Under 60 seconds disables caching.
+- `MaxSessionSeconds` (300–86400): absolute session length; the vault locks after this long regardless of activity.
+- `AllowPINCache` (0/1): `0` disables record PIN caching entirely.
+- `LockOnMinimize` (0/1): `1` locks the vault when the main window is minimized instead of hiding to the tray.
+- `MaxFailedUnlockAttempts` (3–10, default 5): record PIN failures before the escalating cooldown lockout.
+- `AllowEncryptedExport`, `AllowPortableExport`, `AllowVaultImport`, `AllowPortableImport`, `AllowPrinting` (0/1): permit each operation. Blocked operations fail in the application logic with a message naming the policy; menus disable accordingly.
+- `AllowLocalBackup` (0/1): `0` skips the vault `.previous` and `.before-import` safety copies. Imports still require explicit confirmation.
+- `AllowUserBackupLocation` (0/1) with `VaultStoragePath` (path): when locations are forbidden and the directory is set, exports must be saved under that directory.
+- `RequireReauthOnExport` (0/1): `1` re-proves hardware possession before every export — fresh smart-card key operations, or a newly entered TPM vault PIN.
+- `MinExportPassphraseLength` (0–128): floor for new portable-export passwords, never below the built-in 12. Opening archives created earlier is unaffected.
+
+The server, synchronization, TLS, offline-access, secure-desktop, plaintext/bulk-export, and attachment values are parsed but not enforced yet: Vaultee currently has no server, updater, secure desktop, plaintext/bulk export, or attachment surface. HKCU policy values are not a security boundary against software running as the same user; requirements that must hold against the user belong in HKLM. See [SECURITY.md](SECURITY.md) for the policy trust model.

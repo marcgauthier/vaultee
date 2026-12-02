@@ -85,7 +85,11 @@ public sealed class MainForm : Form
         unlockForm.VisibleChanged += (_, _) => UpdateTrayToggle();
         Resize += (_, _) =>
         {
-            if (WindowState == FormWindowState.Minimized)
+            if (WindowState != FormWindowState.Minimized)
+                return;
+            if (controller.Policy.LockOnMinimizeEnabled)
+                SessionSecurity.Lock();
+            else
                 HideToTray();
         };
         FormClosing += (_, e) =>
@@ -128,12 +132,10 @@ public sealed class MainForm : Form
         var menu = new MenuStrip();
         var file = new ToolStripMenuItem("File");
         menu.Items.Add(file);
-        void Action(ToolStripItemCollection parent, string title, Action action)
-        {
-            parent.Add(title, null, (_, _) => Run(action));
-        }
+        ToolStripMenuItem Action(ToolStripItemCollection parent, string title, Action action) =>
+            (ToolStripMenuItem)parent.Add(title, null, (_, _) => Run(action));
 
-        Action(file.DropDownItems, "Export encrypted vault…", () =>
+        var menuExport = Action(file.DropDownItems, "Export encrypted vault…", () =>
         {
             using var dlg = new SaveFileDialog
             {
@@ -143,14 +145,14 @@ public sealed class MainForm : Form
             };
             if (dlg.ShowDialog(this) == DialogResult.OK)
             {
-                status.Text = controller.Export(dlg.FileName)
+                status.Text = controller.Export(dlg.FileName, ReadExportReauthPin)
                     ? "Encrypted export saved."
                     : "Encrypted export saved. Backup status could not be recorded.";
             }
         });
-        Action(file.DropDownItems, "Export portable vault (TPM)…", ExportPortableVault);
+        var menuExportPortable = Action(file.DropDownItems, "Export portable vault (TPM)…", ExportPortableVault);
         var backupStatus = (ToolStripMenuItem)file.DropDownItems.Add("Backup status…", null, (_, _) => Run(ShowBackupStatus));
-        Action(file.DropDownItems, "Import encrypted vault…", () =>
+        var menuImport = Action(file.DropDownItems, "Import encrypted vault…", () =>
         {
             if (ImportVault(this, controller))
             {
@@ -158,7 +160,7 @@ public sealed class MainForm : Form
                 RefreshRecords();
             }
         });
-        Action(file.DropDownItems, "Recover selected entries…", () =>
+        var menuRecover = Action(file.DropDownItems, "Recover selected entries…", () =>
         {
             if (!controller.Store.Exists)
             {
@@ -175,10 +177,10 @@ public sealed class MainForm : Form
             RefreshRecords();
             status.Text = $"Recovery complete · {result.Imported} imported · {result.Replaced} replaced · {result.KeptBoth} kept both · {result.Skipped} skipped.";
         });
-        Action(file.DropDownItems, "Import from CSV…", ImportCsvFile);
+        var menuImportCsv = Action(file.DropDownItems, "Import from CSV…", ImportCsvFile);
         Action(file.DropDownItems, "Recovery sheet…", () =>
         {
-            using var sheet = new RecoverySheetForm(controller.RecoveryPhrase());
+            using var sheet = new RecoverySheetForm(controller.RecoveryPhrase(), controller.Policy.PrintingAllowed);
             sheet.ShowDialog(this);
         });
         Action(file.DropDownItems, "Password age report…", ShowPasswordAgeReport);
@@ -196,6 +198,7 @@ public sealed class MainForm : Form
         });
         Action(file.DropDownItems, "Settings…", () =>
         {
+            controller.RefreshPolicy();
             using var settings = new SettingsForm(controller);
             settings.ShowDialog(this);
         });
@@ -227,7 +230,7 @@ public sealed class MainForm : Form
             var phrase = controller.ResealAll(true);
             RefreshRecords();
             status.Text = $"Recovery phrase rotated · {controller.ListRecords().Count} record(s) re-encrypted.";
-            using var sheet = new RecoverySheetForm(phrase);
+            using var sheet = new RecoverySheetForm(phrase, controller.Policy.PrintingAllowed);
             sheet.ShowDialog(this);
         });
         var fileUnlock = (ToolStripMenuItem)file.DropDownItems.Add("Unlock", null, (_, _) => Run(UnlockVault));
@@ -238,6 +241,11 @@ public sealed class MainForm : Form
             fileUnlock.Available = locked;
             fileLock.Available = !locked;
             backupStatus.Enabled = !locked;
+            menuExport.Enabled = controller.Policy.EncryptedExportAllowed;
+            menuExportPortable.Enabled = controller.Policy.PortableExportAllowed;
+            menuImport.Enabled = controller.Policy.VaultImportAllowed;
+            menuRecover.Enabled = controller.Policy.VaultImportAllowed || controller.Policy.PortableImportAllowed;
+            menuImportCsv.Enabled = controller.Policy.VaultImportAllowed;
         }
         file.DropDownOpening += (_, _) => UpdateFileLockMenu();
         UpdateFileLockMenu();
@@ -814,6 +822,7 @@ public sealed class MainForm : Form
 
     private void UnlockVault()
     {
+        controller.RefreshPolicy();
         SessionSecurity.Unlock(attempt =>
         {
             controller.ReloadCertificates();
@@ -865,6 +874,15 @@ public sealed class MainForm : Form
     internal static string BuildPortableExportFileName(DateTime timestamp) =>
         "Vaultee-portable-" + timestamp.ToString("yyyyMMdd-HHmmss") + ".vaultee";
 
+    // TPM PIN reader for export re-authentication. Only invoked when the
+    // RequireReauthOnExport policy is set on a TPM vault; card vaults
+    // re-prove with private-key operations instead.
+    private SecretBuffer? ReadExportReauthPin()
+    {
+        using var pinDialog = new PinDialog(PinDialogMode.Access, "export", vaultPin: true);
+        return pinDialog.ShowDialog(this) == DialogResult.OK ? pinDialog.TakeResult() : null;
+    }
+
     private void ExportPortableVault()
     {
         if (controller.RequiresHardwareEnrollment && controller.ReadHardwareBinding()?.Mode != VaultHardwareBinding.Tpm)
@@ -888,7 +906,7 @@ public sealed class MainForm : Form
         {
             using var code = VaultTransfer.GenerateExportCode();
             string phrase = VaultMnemonic.ToPhrase(code.Span);
-            bool recorded = controller.ExportPortable(dlg.FileName, code, kind);
+            bool recorded = controller.ExportPortable(dlg.FileName, code, kind, ReadExportReauthPin);
             status.Text = recorded
                 ? "Portable export saved. Write down the code, then delete the file after importing."
                 : "Portable export saved. Backup status could not be recorded.";
@@ -896,19 +914,19 @@ public sealed class MainForm : Form
                 "Write it down before closing.",
                 "This code plus the portable file opens your vault on any computer, together with the recovery phrase and each record PIN. " +
                 "Store the code separately from the file, and delete the file after importing.",
-                "Vaultee portable export code", "Vaultee export code");
+                "Vaultee portable export code", "Vaultee export code", controller.Policy.PrintingAllowed);
             sheet.ShowDialog(this);
         }
         else
         {
-            using var prompt = new ExportPasswordForm(requireConfirmation: true);
+            using var prompt = new ExportPasswordForm(requireConfirmation: true, minLength: controller.Policy.ExportPassphraseFloor);
             if (prompt.ShowDialog(this) != DialogResult.OK || prompt.Result is not { } secret)
                 return;
             bool recorded;
             using (secret)
             {
                 prompt.Result = null;
-                recorded = controller.ExportPortable(dlg.FileName, secret, kind);
+                recorded = controller.ExportPortable(dlg.FileName, secret, kind, ReadExportReauthPin);
             }
             status.Text = recorded
                 ? "Portable export saved. Keep the password separate from the file; delete the file after importing."

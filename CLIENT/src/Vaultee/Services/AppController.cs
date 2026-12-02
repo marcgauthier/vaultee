@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Models;
@@ -17,6 +18,15 @@ public sealed class AppController : IDisposable
     public AppSettings Settings { get; }
     public LocalVaultStore Store { get; }
     public PinLockoutStore PinLockout { get; }
+    private readonly Func<EnterprisePolicy> policyProvider;
+    private volatile EnterprisePolicy policy = EnterprisePolicy.Default;
+    // Current administrative snapshot. Swapped atomically on reload; test
+    // controllers start with (and by default keep) the empty snapshot.
+    public EnterprisePolicy Policy
+    {
+        get => policy;
+        set => policy = value ?? EnterprisePolicy.Default;
+    }
     internal PqSeedStore PqSeeds { get; }
     private readonly BackupStatusStore backups;
     public SecretOperationLease Lease => SecretOperationLease.Process;
@@ -55,18 +65,21 @@ public sealed class AppController : IDisposable
 
     private readonly Func<X509Certificate2Collection> certificateSource;
     internal X509Certificate2Collection AvailableCertificates() => certificateSource();
-    public AppController(string directory) : this(directory, new WindowsDpapiProtector(), ReadWindowsCertificates, requireHardware: true)
+    public AppController(string directory) : this(directory, new WindowsDpapiProtector(), ReadWindowsCertificates,
+        requireHardware: true, policyProvider: () => EnterprisePolicy.Load(WindowsPolicyReader.Machine, WindowsPolicyReader.User))
     {
         cardMonitor = new SmartCardMonitor(SessionSecurity.SmartCardMonitoringInterrupted);
         ownsCardMonitor = true;
     }
 
     internal AppController(string directory, IDataProtector protector, Func<X509Certificate2Collection> certificateSource,
-        Func<DateTimeOffset>? clock = null, SmartCardMonitor? cardMonitor = null, bool requireHardware = false)
+        Func<DateTimeOffset>? clock = null, SmartCardMonitor? cardMonitor = null, bool requireHardware = false,
+        Func<EnterprisePolicy>? policyProvider = null)
     {
         this.cardMonitor = cardMonitor;
         RequiresHardwareEnrollment = requireHardware;
         this.certificateSource = certificateSource;
+        this.policyProvider = policyProvider ?? (() => EnterprisePolicy.Default);
         AppDirectory = directory;
         Settings = AppSettings.Load(Path.Combine(directory, "local-settings.json"));
         Store = new LocalVaultStore(Path.Combine(directory, "vault.vlt"), protector, requireHardware);
@@ -74,10 +87,33 @@ public sealed class AppController : IDisposable
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
         PqSeeds = new PqSeedStore(Path.Combine(directory, "pq-seed.dat"), protector);
         backups = new BackupStatusStore(directory, protector);
+        Policy = this.policyProvider();
+        ApplyPolicyRestrictions();
         SessionSecurity.ClearingSecrets += pins.Clear;
         SessionSecurity.ClearingSecrets += ClearTpmKey;
         SessionSecurity.ClearingSecrets += ClearPqKey;
     }
+
+    // Re-reads the administrative layers and applies restrictions that live
+    // outside per-operation gates (cache lifetime, lockout threshold, vault
+    // backup switch). Called at startup, on unlock, and on registry change.
+    public void RefreshPolicy()
+    {
+        Policy = policyProvider();
+        ApplyPolicyRestrictions();
+    }
+
+    internal void ApplyPolicyRestrictions()
+    {
+        ApplyPinCacheLifetime();
+        PinLockout.MaxAttempts = Policy.FailedUnlockThreshold;
+        Store.AllowLocalBackup = Policy.LocalBackupAllowed;
+    }
+
+    public int EffectiveIdleLockMinutes() => Policy.EffectiveIdleLockMinutes(Settings.IdleLockMinutes);
+    public int EffectivePinCacheMinutes() => Policy.EffectivePinCacheMinutes(Settings.PinCacheMinutes);
+    public int? EffectiveMaxSessionSeconds() =>
+        Policy.MaxSessionSeconds is { } cap ? (int)Math.Min(cap, int.MaxValue) : null;
 
     public void SaveSettings()
     {
@@ -577,6 +613,51 @@ public sealed class AppController : IDisposable
                 attempt.Register(ClearTpmKey);
             }))
             throw new OperationCanceledException();
+    }
+
+    // Fresh TPM authentication without touching session state: opens the
+    // enrolled key with a newly entered PIN and verifies it against the
+    // enrolled certificate. Used for export re-authentication.
+    internal void VerifyTpmPin(SecretBuffer pin)
+    {
+        SessionSecurity.RequireUnlocked();
+        var snapshot = Store.Load();
+        var binding = snapshot.Hardware;
+        if (binding?.Mode != VaultHardwareBinding.Tpm || SignCert is null || SignCert.Thumbprint != binding.Signing ||
+            snapshot.RevokedKeys.Contains(snapshot.Identity.SigningKeyId) ||
+            CertificateSelector.SigningKeyIdForCertificate(SignCert) != snapshot.Identity.SigningKeyId)
+            throw new CryptographicException("The enrolled TPM certificate is unavailable.");
+        using var key = TpmVaultKey.Open(binding.TpmKeyName!, pin);
+        TpmVaultKey.Verify(key, SignCert);
+    }
+
+    // Re-proves hardware possession immediately before an export when the
+    // RequireReauthOnExport policy is set. Card vaults perform fresh
+    // private-key operations (Windows may prompt for the card PIN); TPM
+    // vaults require the vault PIN again through readTpmPin. A missing TPM
+    // PIN reader fails closed: the export cannot proceed.
+    internal void RequireFreshExportAuthentication(Func<SecretBuffer?>? readTpmPin)
+    {
+        if (!Policy.ReauthOnExportRequired)
+            return;
+        SessionSecurity.RequireUnlocked();
+        var binding = Store.Exists ? Store.Load().Hardware : null;
+        if (binding?.Mode == VaultHardwareBinding.Tpm)
+        {
+            if (readTpmPin is null)
+                throw new InvalidOperationException("Export re-authentication is required by administrative policy.");
+            using var pin = readTpmPin() ?? throw new OperationCanceledException();
+            VerifyTpmPin(pin);
+            return;
+        }
+        if (EncCert is null || SignCert is null)
+            throw new InvalidOperationException("Select usable encryption and signing certificates.");
+        Func<X509Certificate2, RSA?> openKey = cardMonitor is null
+            ? static cert => cert.GetRSAPrivateKey()
+            : OpenUsbCardKey;
+        if (!CertificateSelector.TestRsaPssSha256(SignCert, openKey) ||
+            !CertificateSelector.TestRsaOaepSha256(EncCert, openKey))
+            throw new CryptographicException("Fresh hardware authentication failed. Reconnect the enrolled key and try again.");
     }
 
     private void SetTpmKey(CngKey key, string thumbprint)
@@ -1174,8 +1255,12 @@ public sealed class AppController : IDisposable
         return VaultMnemonic.ToPhrase(master.Span);
     }
 
-    public bool Export(string path)
+    public bool Export(string path, Func<SecretBuffer?>? readTpmPin = null)
     {
+        RefreshPolicy();
+        Policy.RequireEncryptedExport();
+        Policy.RequireBackupLocation(path);
+        RequireFreshExportAuthentication(readTpmPin);
         using var operation = BeginCertificateWrite();
         RequireSeparateExportPath(path);
         using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
@@ -1303,6 +1388,8 @@ public sealed class AppController : IDisposable
 
     public void Import(LocalVaultSnapshot candidate, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null)
     {
+        RefreshPolicy();
+        Policy.RequireVaultImport();
         RequireSelectedKeyMonitoring();
         try
         {
@@ -1362,8 +1449,14 @@ public sealed class AppController : IDisposable
         pins.Clear();
     }
 
-    public bool ExportPortable(string path, SecretBuffer exportSecret, ExportSecretKind kind)
+    public bool ExportPortable(string path, SecretBuffer exportSecret, ExportSecretKind kind, Func<SecretBuffer?>? readTpmPin = null)
     {
+        RefreshPolicy();
+        Policy.RequirePortableExport();
+        Policy.RequireBackupLocation(path);
+        if (kind == ExportSecretKind.UserPassword)
+            Policy.RequireExportPassphraseLength(Encoding.UTF8.GetCharCount(exportSecret.Span));
+        RequireFreshExportAuthentication(readTpmPin);
         using var operation = BeginCertificateWrite();
         var vault = Store.Load();
         if (RequiresHardwareEnrollment && vault.Hardware?.Mode != VaultHardwareBinding.Tpm)
@@ -1405,6 +1498,8 @@ public sealed class AppController : IDisposable
 
     public void ImportPortable(PortableArchive archive, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null, SecretOperationLease.Lease? lease = null)
     {
+        RefreshPolicy();
+        Policy.RequirePortableImport();
         RequireSelectedKeyMonitoring();
         var candidate = archive.Snapshot;
         try
@@ -1466,14 +1561,22 @@ public sealed class AppController : IDisposable
     // own PIN and resealed to the destination vault. Atomic: any
     // failure leaves the live vault unchanged.
     public MergeApplyResult MergeStandard(LocalVaultSnapshot candidate, SecretBuffer sourceMaster,
-        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null) =>
-        MergeCore(candidate, sourceMaster, null, choices, progress);
+        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null)
+    {
+        RefreshPolicy();
+        Policy.RequireVaultImport();
+        return MergeCore(candidate, sourceMaster, null, choices, progress);
+    }
 
     // Selective recovery from a portable archive. Same guarantees
     // as MergeStandard; record keys come from the export secret.
     public MergeApplyResult MergePortable(PortableArchive archive, SecretBuffer sourceMaster,
-        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null) =>
-        MergeCore(archive.Snapshot, sourceMaster, archive, choices, progress);
+        IReadOnlyList<MergeChoice> choices, Action<int, int>? progress = null)
+    {
+        RefreshPolicy();
+        Policy.RequirePortableImport();
+        return MergeCore(archive.Snapshot, sourceMaster, archive, choices, progress);
+    }
 
     private MergeApplyResult MergeCore(LocalVaultSnapshot candidate, SecretBuffer sourceMaster,
         PortableArchive? portable, IReadOnlyList<MergeChoice> choices, Action<int, int>? progress)
@@ -1601,6 +1704,8 @@ public sealed class AppController : IDisposable
     {
         ArgumentNullException.ThrowIfNull(entries);
         ArgumentNullException.ThrowIfNull(batchPin);
+        RefreshPolicy();
+        Policy.RequireVaultImport();
         if (entries.Count == 0)
             throw new ArgumentException("No CSV entries to import.", nameof(entries));
         RecordPin.ValidatePin(batchPin.Span);
@@ -1974,8 +2079,8 @@ public sealed class AppController : IDisposable
 
     }
 
-    private void ApplyPinCacheLifetime() =>
-        pins.TimeToLive = TimeSpan.FromMinutes(Settings.EffectivePinCacheMinutes());
+    internal void ApplyPinCacheLifetime() =>
+        pins.TimeToLive = TimeSpan.FromMinutes(EffectivePinCacheMinutes());
 
     public void Dispose()
     {

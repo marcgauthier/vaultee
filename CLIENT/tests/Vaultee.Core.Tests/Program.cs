@@ -22,4 +22,5 @@ CsvImportTests.Register();
 PinLockoutTests.Register();
 PqTests.Register();
 TagNamesTests.Register();
+PolicyTests.Register();
 return await TestRunner.RunAsync();

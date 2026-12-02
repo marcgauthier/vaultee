@@ -46,6 +46,16 @@ public sealed class PinLockoutStore
 
     public string FilePath { get; }
 
+    // Administrative failed-attempt threshold (MaxFailedUnlockAttempts).
+    // Defaults to 5; clamped to 3..10 so a policy can tighten or modestly
+    // relax the retry budget but never remove the lockout.
+    public int MaxAttempts
+    {
+        get { lock (gate) return maxAttempts; }
+        set { lock (gate) maxAttempts = Math.Clamp(value, 3, 10); }
+    }
+    private int maxAttempts = MaxAttemptsBeforeLockout;
+
     public PinLockoutStore(string filePath, IDataProtector protector, Func<DateTimeOffset>? clock = null)
     {
         FilePath = Path.GetFullPath(filePath);
@@ -73,6 +83,24 @@ public sealed class PinLockoutStore
             6 => TimeSpan.FromMinutes(5),
             7 => TimeSpan.FromMinutes(15),
             8 => TimeSpan.FromHours(1),
+            _ => TimeSpan.FromHours(24)
+        };
+    }
+
+    // Escalating cooldown relative to the configured threshold: the first
+    // lockout hits at MaxAttempts, then 5m/15m/1h/24h per further failure.
+    public TimeSpan LockoutDuration(int failedAttempts)
+    {
+        int threshold;
+        lock (gate) threshold = maxAttempts;
+        if (failedAttempts < threshold)
+            return TimeSpan.Zero;
+        return (failedAttempts - threshold) switch
+        {
+            0 => TimeSpan.FromMinutes(1),
+            1 => TimeSpan.FromMinutes(5),
+            2 => TimeSpan.FromMinutes(15),
+            3 => TimeSpan.FromHours(1),
             _ => TimeSpan.FromHours(24)
         };
     }
@@ -114,7 +142,7 @@ public sealed class PinLockoutStore
             // Fail closed if the system clock was moved noticeably backwards while locked.
             if (now < lastFailure - ClockRollbackTolerance)
             {
-                TimeSpan expected = lockedUntil > lastFailure ? lockedUntil - lastFailure : LockoutDurationForFailures(entry.FailedAttempts);
+                TimeSpan expected = lockedUntil > lastFailure ? lockedUntil - lastFailure : LockoutDuration(entry.FailedAttempts);
                 if (expected <= TimeSpan.Zero)
                     expected = TimeSpan.FromMinutes(1);
                 throw new VaultPinLockoutException(
@@ -153,7 +181,7 @@ public sealed class PinLockoutStore
             var now = clock();
             entry.FailedAttempts = entry.FailedAttempts < int.MaxValue ? entry.FailedAttempts + 1 : int.MaxValue;
             entry.LastFailureUtc = now.ToString("O");
-            TimeSpan lockout = LockoutDurationForFailures(entry.FailedAttempts);
+            TimeSpan lockout = LockoutDuration(entry.FailedAttempts);
             if (lockout > TimeSpan.Zero)
             {
                 var until = now + lockout;

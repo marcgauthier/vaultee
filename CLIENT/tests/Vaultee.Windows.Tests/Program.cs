@@ -34,6 +34,7 @@ internal static class Program
         TpmJourneyTests.Register();
         DeploymentAndIdleTests.Register();
         SecurityControlsTests.Register();
+        PolicyGateTests.Register();
         TestRunner.Add("windows/dpapi-protect-roundtrip", DpapiRoundtrip);
         TestRunner.Add("windows/session-lock-cancels-operation", SessionCancellation);
         TestRunner.Add("windows/session-failed-unlock-stays-locked", FailedUnlock);

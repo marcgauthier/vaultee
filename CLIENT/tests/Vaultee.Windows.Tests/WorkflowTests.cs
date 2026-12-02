@@ -111,12 +111,12 @@ internal static class WorkflowTests
         internal readonly X509Certificate2 Sign;
         internal AppController Controller;
         internal string Phrase = "";
-        internal Fixture(bool create = true, bool requireHardware = false)
+        internal Fixture(bool create = true, bool requireHardware = false, Func<EnterprisePolicy>? policyProvider = null)
         {
             Directory.CreateDirectory(DirectoryPath);
             Enc = Certificate("encryption");
             Sign = Certificate("signing");
-            Controller = NewController(requireHardware);
+            Controller = NewController(requireHardware, policyProvider);
             Select(Enc, Sign);
             Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
             if (create)
@@ -133,7 +133,7 @@ internal static class WorkflowTests
             return cert;
         }
 
-        internal AppController NewController(bool requireHardware = false) => new(DirectoryPath, Protector, () => new X509Certificate2Collection(Certificates.Select(c => new X509Certificate2(c)).ToArray()), requireHardware: requireHardware);
+        internal AppController NewController(bool requireHardware = false, Func<EnterprisePolicy>? policyProvider = null) => new(DirectoryPath, Protector, () => new X509Certificate2Collection(Certificates.Select(c => new X509Certificate2(c)).ToArray()), requireHardware: requireHardware, policyProvider: policyProvider);
         internal void Select(X509Certificate2 enc, X509Certificate2 sign, X509Certificate2? recovery = null)
         {
             Controller.Settings.EncThumbprint = enc.Thumbprint;

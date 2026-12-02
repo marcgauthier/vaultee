@@ -36,6 +36,12 @@ public sealed class LocalVaultStore
         get;
     }
 
+    // Administrative local-backup switch (AllowLocalBackup). When false, the
+    // vault file is published without the .previous crash copy and imports or
+    // merges skip the .before-import safety copy. Other files (settings, PIN
+    // retry state) always keep their crash copies. Defaults to true.
+    public bool AllowLocalBackup { get; set; } = true;
+
     public LocalVaultStore(string path, IDataProtector protector, bool requireHardware = false)
     {
         FilePath = path;
@@ -271,7 +277,7 @@ public sealed class LocalVaultStore
                 var blob = protector.Protect(bytes);
                 try
                 {
-                    Publish(FilePath, blob);
+                    Publish(FilePath, blob, new PublicationFiles { KeepPrevious = AllowLocalBackup });
                 }
                 finally
                 {
@@ -326,6 +332,8 @@ public sealed class LocalVaultStore
     // gate; the owned plaintext buffer is cleared either way.
     private void WritePreImportBackup()
     {
+        if (!AllowLocalBackup)
+            return;
         var backup = ReadBounded(FilePath);
         try
         {
@@ -347,13 +355,14 @@ public sealed class LocalVaultStore
 
     internal class PublicationFiles
     {
+        internal bool KeepPrevious { get; set; } = true;
         internal virtual Stream Create(string path) => new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         internal virtual void Write(Stream stream, byte[] bytes) => stream.Write(bytes);
         internal virtual void Flush(Stream stream) => ((FileStream)stream).Flush(true);
         internal virtual void Close(Stream stream) => stream.Dispose();
         internal virtual void Commit(string temp, string target)
         {
-            if (File.Exists(target)) File.Replace(temp, target, target + ".previous", false);
+            if (File.Exists(target)) File.Replace(temp, target, KeepPrevious ? target + ".previous" : null, false);
             else File.Move(temp, target);
         }
         internal virtual void Delete(string temp) => File.Delete(temp);
