@@ -31,6 +31,8 @@ public sealed class AppController : IDisposable
     private readonly object tpmGate = new();
     private CngKey? tpmKey;
     private string? tpmThumbprint;
+    private readonly PkiCertificateReminders pkiReminders;
+    private VaultHardwareBinding? reminderBinding;
     internal bool RequiresHardwareEnrollment { get; }
     internal VaultHardwareBinding? ReadHardwareBinding() => Store.Exists ? Store.Load().Hardware : null;
     private void RequireUsbCard() => SessionSecurity.RequireCardMonitoring(
@@ -64,6 +66,7 @@ public sealed class AppController : IDisposable
         AppDirectory = directory;
         Settings = AppSettings.Load(Path.Combine(directory, "local-settings.json"));
         Store = new LocalVaultStore(Path.Combine(directory, "vault.vlt"), protector, requireHardware);
+        pkiReminders = new(directory);
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
         SessionSecurity.ClearingSecrets += pins.Clear;
         SessionSecurity.ClearingSecrets += ClearTpmKey;
@@ -77,6 +80,7 @@ public sealed class AppController : IDisposable
     public void ReloadCertificates()
     {
         var binding = ReadHardwareBinding();
+        reminderBinding = binding;
         if (binding is not null)
         {
             Settings.EncThumbprint = binding.Encryption;
@@ -88,6 +92,8 @@ public sealed class AppController : IDisposable
         var certificates = AvailableCertificates();
         try
         {
+            if (binding?.Mode == VaultHardwareBinding.Card)
+                pkiReminders.Observe(binding, certificates);
             lock (revocationGate)
             {
                 certificateSelectionRevision++;
@@ -106,6 +112,35 @@ public sealed class AppController : IDisposable
                 if (!ReferenceEquals(cert, EncCert) && !ReferenceEquals(cert, SignCert) && !ReferenceEquals(cert, RecoveryCert))
                     cert.Dispose();
         }
+    }
+
+    internal void CheckPkiCertificateReminders(DateTimeOffset now, Action<IReadOnlyList<PkiCertificateNotice>> notify)
+    {
+        var binding = reminderBinding ??= ReadHardwareBinding();
+        if (binding?.Mode != VaultHardwareBinding.Card)
+            return;
+
+        X509Certificate2Collection certificates;
+        try
+        {
+            certificates = AvailableCertificates();
+        }
+        catch (Exception ex) when (ex is CryptographicException or UnauthorizedAccessException or IOException)
+        {
+            // The card's public certificate may be temporarily unavailable.
+            pkiReminders.Check(binding, now, notify);
+            return;
+        }
+        try
+        {
+            pkiReminders.Observe(binding, certificates);
+        }
+        finally
+        {
+            foreach (var certificate in certificates)
+                certificate.Dispose();
+        }
+        pkiReminders.Check(binding, now, notify);
     }
 
     public Task BeginBackgroundRevocationCheck()
@@ -210,7 +245,12 @@ public sealed class AppController : IDisposable
     internal void VerifyUnlock(Func<SecretBuffer?>? readRecoveryPhrase = null, CancellationToken? unlockAttempt = null)
     {
         if (!CertificatesReady)
+        {
+            var expired = pkiReminders.Expired(reminderBinding, DateTimeOffset.UtcNow);
+            if (expired.Count != 0)
+                throw new PkiCertificateExpiredException(expired);
             throw new InvalidOperationException("Select usable smart-card or TPM encryption and signing certificates.");
+        }
         RequireSelectedKeyMonitoring(unlockAttempt);
         var vault = Store.Load();
         if (vault.Hardware is { } binding)
@@ -562,8 +602,37 @@ public sealed class AppController : IDisposable
         return OpenAuthorizedRecord(v, f, master, lease, session);
     }
 
+    // True when a live cached PIN exists for the record's current seal.
+    // Never throws: menu enablement fails closed to disabled.
+    internal bool IsRecordUnlocked(string recordId)
+    {
+        try
+        {
+            if (SessionSecurity.IsLocked)
+                return false;
+            var vault = Store.Load();
+            var record = vault.Records.SingleOrDefault(r => r.RecordId == recordId);
+            if (record is null)
+                return false;
+            var cached = pins.Snapshot(PinScope(vault.Identity.VaultId, record));
+            try
+            {
+                return cached.Count != 0;
+            }
+            finally
+            {
+                foreach (var pin in cached)
+                    pin.Dispose();
+            }
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private SecretRecord OpenAuthorizedRecord(LocalVaultSnapshot vault, CredentialFile record, SecretBuffer master,
-        SecretOperationLease.Lease lease, CancellationToken cacheSession = default)
+        SecretOperationLease.Lease lease, CancellationToken cacheSession = default, SecretBuffer? exportCardKey = null)
     {
         string vaultId = vault.Identity.VaultId;
         PinLockout.RequireNotLocked(vaultId, record.RecordId);
@@ -574,7 +643,7 @@ public sealed class AppController : IDisposable
             var cached = pins.Snapshot(scope);
             try
             {
-                opened = OpenFromSnapshot(vault, record, master, lease, cached);
+                opened = OpenFromSnapshot(vault, record, master, lease, cached, exportCardKey);
             }
             finally
             {
@@ -589,7 +658,7 @@ public sealed class AppController : IDisposable
             PinLockout.RequireNotLocked(vaultId, record.RecordId);
             try
             {
-                opened = OpenFromSnapshot(vault, record, master, lease, [typed]);
+                opened = OpenFromSnapshot(vault, record, master, lease, [typed], exportCardKey);
             }
             catch (VaultPinException)
             {
@@ -629,7 +698,8 @@ public sealed class AppController : IDisposable
         CredentialFile f,
         SecretBuffer master,
         SecretOperationLease.Lease lease,
-        IReadOnlyList<SecretBuffer> candidates)
+        IReadOnlyList<SecretBuffer> candidates,
+        SecretBuffer? exportCardKey = null)
     {
         var component = new RecordComponent
         {
@@ -657,7 +727,7 @@ public sealed class AppController : IDisposable
         };
         try
         {
-            return CheckedOpen(component, context, lease, candidates, master);
+            return CheckedOpen(component, context, lease, candidates, master, exportCardKey);
         }
         finally
         {
@@ -665,9 +735,11 @@ public sealed class AppController : IDisposable
         }
     }
 
-    private SecretRecord CheckedOpen(RecordComponent component, RecordOpenContext context, SecretOperationLease.Lease lease, IReadOnlyList<SecretBuffer> candidates, SecretBuffer master)
+    private SecretRecord CheckedOpen(RecordComponent component, RecordOpenContext context, SecretOperationLease.Lease lease, IReadOnlyList<SecretBuffer> candidates, SecretBuffer master, SecretBuffer? exportCardKey = null)
     {
-        var result = RecordCrypto.OpenRecord(component, context, OpenPrivateKey, true, lease, candidates, master);
+        var result = exportCardKey is null
+            ? RecordCrypto.OpenRecord(component, context, OpenPrivateKey, true, lease, candidates, master)
+            : RecordCrypto.OpenRecordWithCardKey(component, context, lease, candidates, master, null, exportCardKey);
         try
         {
             result.IsSecureNote = context.ExpectedMetadata?.IsSecureNote == true;
@@ -866,6 +938,105 @@ public sealed class AppController : IDisposable
         pins.Clear();
     }
 
+    public void ExportPortable(string path, SecretBuffer exportSecret, ExportSecretKind kind)
+    {
+        using var operation = BeginCertificateWrite();
+        var vault = Store.Load();
+        if (RequiresHardwareEnrollment && vault.Hardware?.Mode != VaultHardwareBinding.Tpm)
+            throw new InvalidOperationException("Portable export is available for TPM-backed vaults. Card vaults move with their card or recovery card.");
+        if (Path.GetFullPath(path).Equals(Path.GetFullPath(Store.FilePath), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Choose a separate export file.");
+        using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
+        using RSA sign = PrivateKey(SignCert) ?? throw new InvalidOperationException("Signing key missing.");
+        using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+        VaultTransfer.ExportPortable(path, vault, enc, sign, recovery, OpenPrivateKey, exportSecret, kind);
+    }
+
+    internal PortableArchive ReadPortableImport(string path, X509Certificate2 sourceSigner, SecretBuffer exportSecret)
+    {
+        RequireSelectedKeyMonitoring();
+        using var operation = SessionSecurity.BeginOperation();
+        using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
+        VaultSignatures.RequireRsaSize(sign.KeySize);
+        return VaultTransfer.ReadPortable(path, exportSecret, sign);
+    }
+
+    public void ImportPortable(PortableArchive archive, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null, SecretOperationLease.Lease? lease = null)
+    {
+        RequireSelectedKeyMonitoring();
+        var candidate = archive.Snapshot;
+        if (RequiresHardwareEnrollment)
+        {
+            using var operation = BeginCertificateWrite();
+            LocalVaultStore.Validate(candidate);
+            if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
+                master.Length != VaultMnemonic.EntropyBytes ||
+                !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
+                throw new CryptographicException("The archive or recovery phrase is invalid.");
+            using var held = Lease.Acquire();
+            using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+            using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+            using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+            string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+            Store.Import(candidate, master.Span, previous =>
+            {
+                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer))
+                    throw new CryptographicException("The enrolled signing authority is unavailable.");
+            }, previous =>
+            {
+                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer) ||
+                    candidate.RevokedKeys.Contains(signer))
+                    throw new CryptographicException("The destination signer cannot authorize this restore.");
+                AdoptDestinationSigner(candidate, sign, signer);
+                ResealRecords(candidate, master, master, held, wrap, sign, recovery, archive);
+                candidate.Hardware = previous.Hardware;
+                candidate.Version = previous.Version;
+            });
+        }
+        else
+        {
+            using var operation = SessionSecurity.BeginOperation();
+            using var owned = lease is null ? Lease.Acquire() : null;
+            AdoptPortableCandidate(archive, master, lease ?? owned!);
+            Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
+        }
+        pins.Clear();
+    }
+
+    private void AdoptPortableCandidate(PortableArchive archive, SecretBuffer master, SecretOperationLease.Lease lease)
+    {
+        var candidate = archive.Snapshot;
+        LocalVaultStore.Validate(candidate);
+        if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
+            master.Length != VaultMnemonic.EntropyBytes ||
+            !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
+            throw new CryptographicException("The archive or recovery phrase is invalid.");
+        using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+        using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+        using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+        string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+        AdoptDestinationSigner(candidate, sign, signer);
+        ResealRecords(candidate, master, master, lease, wrap, sign, recovery, archive);
+    }
+
+    private static void AdoptDestinationSigner(LocalVaultSnapshot candidate, RSA sign, string signer)
+    {
+        if (candidate.Identity.SigningKeyId != signer)
+        {
+            candidate.Identity.RetiredSigningKeys.RemoveAll(key => key.KeyId == signer);
+            if (candidate.Identity.RetiredSigningKeys.Count >= 8)
+                throw new InvalidDataException("Signing history limit reached.");
+            candidate.Identity.RetiredSigningKeys.Add(new RetiredSigningKey
+            {
+                KeyId = candidate.Identity.SigningKeyId,
+                PublicKey = candidate.Identity.SigningPublicKey,
+                RetiredAt = DateTimeOffset.UtcNow.ToString("O")
+            });
+            candidate.Identity.SigningKeyId = signer;
+            candidate.Identity.SigningPublicKey = Convert.ToBase64String(sign.ExportSubjectPublicKeyInfo());
+        }
+    }
+
     public void RevokeSigner(string id)
     {
         using var op = SessionSecurity.BeginOperation();
@@ -951,13 +1122,16 @@ public sealed class AppController : IDisposable
     }
 
     private void ResealRecords(LocalVaultSnapshot candidate, SecretBuffer current, SecretBuffer master,
-        SecretOperationLease.Lease lease, RSA wrap, RSA sign, RSA? recovery)
+        SecretOperationLease.Lease lease, RSA wrap, RSA sign, RSA? recovery, PortableArchive? portable = null)
     {
         ApplyPinCacheLifetime();
         foreach (var f in candidate.Records)
         {
             SecretActionContext.Check();
-            using var record = OpenAuthorizedRecord(candidate, f, current, lease);
+            using var exportKey = portable?.OpenRecordKey(f.RecordId, f.RecordVersion, f.Sealed.KeyId);
+            using var record = exportKey is null
+                ? OpenAuthorizedRecord(candidate, f, current, lease)
+                : OpenAuthorizedRecord(candidate, f, current, lease, default, exportKey);
             var input = new SecretInput
             {
                 RecordId = record.RecordId,

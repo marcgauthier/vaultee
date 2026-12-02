@@ -2,7 +2,9 @@ using System.Drawing.Printing;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using Vaultee.Core.Crypto;
+using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
 using Vaultee.Forms;
 using Vaultee.Services;
@@ -39,14 +41,22 @@ internal static class UiCoverageTests
         TestRunner.Add("ui/open-disposes-unmatched-certificates", OpenDisposesUnmatched);
         TestRunner.Add("ui/settings-requires-encryption-and-signing", SettingsRequiresCertificates);
         TestRunner.Add("ui/phrase-entry-invalid-stays-open", InvalidPhraseStaysOpen);
+        TestRunner.Add("ui/pin-access-auto-submits-on-sixth-digit", PinAccessAutoSubmits);
+        TestRunner.Add("ui/add-second-password-through-dialogs", AddSecondPassword);
+        TestRunner.Add("ui/change-pin-menu-gated-on-unlocked", ChangePinMenuGatedOnUnlocked);
+        TestRunner.Add("ui/change-pin-through-menu-reseals-record", ChangePinThroughMenu);
         TestRunner.Add("ui/first-run-create-without-certificates-shows-error", FirstRunCreateError);
         TestRunner.Add("ui/first-run-hardware-choice-defaults-to-pki", FirstRunHardwareChoice);
         TestRunner.Add("ui/first-run-certificates-opens-settings", FirstRunCertificates);
+        TestRunner.Add("ui/export-password-validation", ExportPasswordValidation);
+        TestRunner.Add("ui/file-menu-portable-export-opens-choice", PortableExportMenu);
+        TestRunner.Add("ui/portable-export-choice", PortableExportChoice);
         TestRunner.Add("import-dialog/select-signer-accepts-selected", SelectSignerAccept);
         TestRunner.Add("import-dialog/select-signer-cancel-aborts", SelectSignerCancel);
         TestRunner.Add("import-dialog/confirm-replacement-choice-honored", ConfirmReplacementChoice);
         TestRunner.Add("deployment/report-path-validation", ReportPathValidation);
         TestRunner.Add("deployment/export-filename-shape", ExportFileName);
+        TestRunner.Add("deployment/portable-export-filename-shape", PortableExportFileName);
         TestRunner.Add("deployment/self-removal-command-escapes-percent", SelfRemovalCommandEscapes);
         TestRunner.Add("program/argument-parsing", ArgumentParsing);
     }
@@ -647,6 +657,148 @@ internal static class UiCoverageTests
         Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
     }
 
+    private static void PinAccessAutoSubmits()
+    {
+        Interactive();
+        using var dialog = new PinDialog(PinDialogMode.Access, "synthetic");
+        var field = Controls(dialog).OfType<SecurePinField>().Single();
+        Exception? failure = null;
+        dialog.Shown += (_, _) =>
+        {
+            try
+            {
+                UiWorkflowTests.TypePin(field, "12345");
+                Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
+                UiWorkflowTests.TypePin(field, "6");
+                Assert.Equal(DialogResult.OK, dialog.DialogResult);
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+                dialog.AbortSecret();
+            }
+        };
+        Assert.Equal(DialogResult.OK, dialog.ShowDialog());
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        using var value = dialog.TakeResult();
+        Assert.True(value is not null && value.Span.SequenceEqual("123456"u8), "Auto-submitted PIN mismatch.");
+    }
+
+    private static void AddSecondPassword()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        for (int round = 0; round < 2; round++)
+        {
+            bool enteredRecord = false, enteredPin = false;
+            string name = "entry-" + round;
+            using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+            timer.Tick += (_, _) =>
+            {
+                var pin = Application.OpenForms.OfType<PinDialog>().FirstOrDefault();
+                if (pin is not null && !enteredPin)
+                {
+                    enteredPin = true;
+                    foreach (var field in Controls(pin).OfType<SecurePinField>())
+                        UiWorkflowTests.TypePin(field, "123456");
+                    return;
+                }
+
+                var record = Application.OpenForms.OfType<RecordDialog>().FirstOrDefault();
+                if (record is null || enteredRecord)
+                    return;
+                enteredRecord = true;
+                Field<TextBox>(record, "_txtName").Text = name;
+                Field<TextBox>(record, "_txtPass").Text = "dialog-password-" + round;
+                Controls(record).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+            };
+            timer.Start();
+            var items = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+            items.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Add password").PerformClick();
+            timer.Stop();
+            Assert.True(enteredRecord && enteredPin, "Menu skipped record/PIN dialogs on round " + round + ".");
+        }
+        Assert.Equal(2, f.Controller.ListRecords().Count);
+    }
+
+    private static void ChangePinMenuGatedOnUnlocked()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        f.Add("first-entry");
+        f.Add("second-entry");
+        f.Controller.SaveSettings();
+        f.Controller.Dispose();
+        f.Controller = f.NewController();
+        f.Controller.ReloadCertificates();
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        var itemsMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+        var changePin = itemsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change PIN…");
+        var list = Field<ListView>(main, "list");
+        var contextMenu = list.ContextMenuStrip!;
+        var ctxChangePin = contextMenu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change PIN…");
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+        Assert.False(changePin.Enabled, "Change PIN must be disabled while the item is locked.");
+        contextMenu.Show(list, new Point(4, 4));
+        Application.DoEvents();
+        Assert.False(ctxChangePin.Enabled, "Context Change PIN must be disabled while the item is locked.");
+        contextMenu.Close();
+        Application.DoEvents();
+        contextMenu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Unlock").PerformClick();
+        Application.DoEvents();
+        Assert.True(changePin.Enabled, "Change PIN must enable once the item is unlocked.");
+        contextMenu.Show(list, new Point(4, 4));
+        Application.DoEvents();
+        Assert.True(ctxChangePin.Enabled, "Context Change PIN must enable once the item is unlocked.");
+        contextMenu.Close();
+        Application.DoEvents();
+        list.Items[0].Selected = false;
+        list.Items[1].Selected = true;
+        Application.DoEvents();
+        Assert.False(changePin.Enabled, "Change PIN must stay disabled for a still-locked record.");
+    }
+
+    private static void ChangePinThroughMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        string id = f.Add("change-entry");
+        using var main = new MainForm(f.Controller);
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Show(main);
+        var list = Field<ListView>(main, "list");
+        list.Items[0].Selected = true;
+        Application.DoEvents();
+        var itemsMenu = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+        var contextMenu = list.ContextMenuStrip!;
+        contextMenu.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Unlock").PerformClick();
+        Application.DoEvents();
+        Exception? failure = ClickDrivingModal<PinDialog>(
+            () => itemsMenu.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Change PIN…").PerformClick(),
+            pin =>
+            {
+                var fields = Controls(pin).OfType<SecurePinField>().ToArray();
+                Assert.Equal(2, fields.Length);
+                UiWorkflowTests.TypePin(fields[0], "654321");
+                UiWorkflowTests.TypePin(fields[1], "654321");
+            });
+        if (failure is not null)
+            throw new TestFailureException(failure.ToString());
+        Assert.Equal(2UL, f.Controller.Store.Load().Records.Single().RecordVersion);
+        Assert.Equal("Record PIN changed.", Field<Label>(main, "status").Text);
+        f.Controller.PinPrompt = _ => throw new TestFailureException("New PIN was not cached.");
+        Assert.Equal("synthetic-password", f.Password(id));
+        f.Controller.Settings.PinCacheMinutes = 0;
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Assert.Throws<VaultPinException>(() => f.Password(id));
+    }
+
     private static void FirstRunHardwareChoice()
     {
         Interactive();
@@ -742,6 +894,94 @@ internal static class UiCoverageTests
     private static void ExportFileName()
     {
         Assert.Equal("Vaultee-20261201-130509.vaultee", MainForm.BuildExportFileName(new DateTime(2026, 12, 1, 13, 5, 9)));
+    }
+
+    private static void PortableExportFileName()
+    {
+        Assert.Equal("Vaultee-portable-20261201-130509.vaultee",
+            MainForm.BuildPortableExportFileName(new DateTime(2026, 12, 1, 13, 5, 9)));
+    }
+
+    private static void ExportPasswordValidation()
+    {
+        Interactive();
+        using var form = new ExportPasswordForm(requireConfirmation: true);
+        string? error = null;
+        form.ErrorHandler = message => error = message;
+        Show(form);
+        var boxes = Controls(form).OfType<TextBox>().ToList();
+        Assert.Equal(2, boxes.Count);
+        var ok = Controls(form).OfType<Button>().Single(b => b.Text == "OK");
+        boxes[0].Text = "short";
+        boxes[1].Text = "short";
+        ok.PerformClick();
+        Assert.Equal(DialogResult.None, form.DialogResult);
+        Assert.True(error is not null && error.Contains("12"), "Short password accepted.");
+        Assert.True(form.Result is null, "Rejected password produced a result.");
+        error = null;
+        boxes[0].Text = "long enough password 1";
+        boxes[1].Text = "long enough password 2";
+        ok.PerformClick();
+        Assert.Equal(DialogResult.None, form.DialogResult);
+        Assert.True(error is not null && error.Contains("match"), "Mismatched passwords accepted.");
+        boxes[1].Text = "long enough password 1";
+        ok.PerformClick();
+        Assert.Equal(DialogResult.OK, form.DialogResult);
+        using var result = form.Result;
+        form.Result = null;
+        Assert.Equal("long enough password 1", Encoding.UTF8.GetString(result!.Span));
+        using var entry = new ExportPasswordForm(requireConfirmation: false);
+        entry.ErrorHandler = message => error = message;
+        Show(entry);
+        var single = Controls(entry).OfType<TextBox>().ToList();
+        Assert.Equal(1, single.Count);
+        single[0].Text = "entry password 99";
+        Controls(entry).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        Assert.Equal(DialogResult.OK, entry.DialogResult);
+        using var entered = entry.Result;
+        entry.Result = null;
+        Assert.Equal("entry password 99", Encoding.UTF8.GetString(entered!.Span));
+    }
+
+    private static void PortableExportMenu()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        var failure = ClickDrivingModal<PortableExportChoiceForm>(
+            () => MainMenu(main, "File", "Export portable vault (TPM)…").PerformClick(),
+            dialog =>
+            {
+                var radios = Controls(dialog).OfType<RadioButton>().ToList();
+                Assert.Equal(2, radios.Count);
+                Assert.True(radios[0].Checked, "The generated code is not the default choice.");
+                Controls(dialog).OfType<Button>().Single(b => b.Text == "Cancel").PerformClick();
+            });
+        if (failure is not null)
+            throw failure;
+    }
+
+    private static void PortableExportChoice()
+    {
+        Interactive();
+        using var form = new PortableExportChoiceForm();
+        Show(form);
+        var radios = Controls(form).OfType<RadioButton>().ToList();
+        Assert.Equal(2, radios.Count);
+        Assert.True(radios[0].Checked, "The generated code is not the default choice.");
+        Controls(form).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        Assert.Equal(DialogResult.OK, form.DialogResult);
+        Assert.Equal(ExportSecretKind.GeneratedCode, form.Choice);
+        using var second = new PortableExportChoiceForm();
+        Show(second);
+        Controls(second).OfType<RadioButton>().ToList()[1].Checked = true;
+        Controls(second).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        Assert.Equal(ExportSecretKind.UserPassword, second.Choice);
+        using var third = new PortableExportChoiceForm();
+        Show(third);
+        Controls(third).OfType<Button>().Single(b => b.Text == "Cancel").PerformClick();
+        Assert.True(third.Choice is null, "Cancelled choice produced a result.");
     }
 
     private static void SelfRemovalCommandEscapes()

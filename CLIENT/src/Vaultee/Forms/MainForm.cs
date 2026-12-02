@@ -12,6 +12,7 @@ public sealed class MainForm : Form
     private readonly ToolStripMenuItem trayToggle;
     private readonly Action updateItemMenuState;
     private readonly System.Windows.Forms.Timer ageCheckTimer = new() { Interval = 6 * 60 * 60 * 1000 };
+    private readonly System.Windows.Forms.Timer pkiReminderTimer = new() { Interval = 60 * 60 * 1000 };
     private PasswordAgeAlertForm? ageAlert;
     private bool ageAlertShownInSession;
     private bool allowExit;
@@ -123,6 +124,7 @@ public sealed class MainForm : Form
                 status.Text = "Encrypted export saved.";
             }
         });
+        Action(file.DropDownItems, "Export portable vault (TPM)…", ExportPortableVault);
         Action(file.DropDownItems, "Import encrypted vault…", () =>
         {
             if (ImportVault(this, controller))
@@ -215,6 +217,7 @@ public sealed class MainForm : Form
             status.Text = cacheMinutes > 0
                 ? $"Item unlocked · PIN cached for up to {cacheMinutes} min."
                 : "Item unlocked · PIN caching is disabled in Settings.";
+            updateItemMenuState();
         }
         void ViewAction() => Edit(RecordMode.View, false);
         void EditAction() => Edit(RecordMode.Edit, false);
@@ -248,6 +251,44 @@ public sealed class MainForm : Form
             using var record = controller.OpenRecord(Selected(), lease);
             clipboard.Copy(record.IsSecureNote ? record.NotesString() : record.PasswordString());
         }
+        void ChangePinAction()
+        {
+            var id = Selected();
+            using var operation = SessionSecurity.BeginOperation();
+            using var lease = controller.Lease.Acquire();
+            using var record = controller.OpenRecord(id, lease);
+            using var pinDialog = new PinDialog(PinDialogMode.Create, record.Name);
+            if (pinDialog.ShowDialog(this) != DialogResult.OK)
+                return;
+            using var newPin = pinDialog.TakeResult();
+            if (newPin is null)
+                return;
+            var input = new SecretInput
+            {
+                RecordId = record.RecordId,
+                RecordVersion = record.RecordVersion,
+                IsSecureNote = record.IsSecureNote,
+                Name = record.Name,
+                Url = record.Url,
+                Username = record.Username,
+                Created = record.Created,
+                Modified = DateTimeOffset.UtcNow,
+                PasswordChanged = record.PasswordChanged
+            };
+            try
+            {
+                input.PasswordUtf8 = record.PasswordUtf8.Clone();
+                input.NotesUtf8 = record.NotesUtf8.Clone();
+                input.PinUtf8 = newPin;
+                controller.StageSave(input);
+            }
+            finally
+            {
+                input.Clear();
+            }
+            RefreshRecords();
+            status.Text = "Record PIN changed.";
+        }
 
         var menuAddPassword = (ToolStripMenuItem)items.DropDownItems.Add("Add password", null, (_, _) => Run(AddPasswordAction));
         var menuAddNote = (ToolStripMenuItem)items.DropDownItems.Add("Add secure note", null, (_, _) => Run(AddNoteAction));
@@ -257,6 +298,7 @@ public sealed class MainForm : Form
         var menuRevoke = (ToolStripMenuItem)items.DropDownItems.Add("Mark signing key compromised…", null, (_, _) => Run(RevokeSignerAction));
         var menuCopyUser = (ToolStripMenuItem)items.DropDownItems.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
         var menuCopySecret = (ToolStripMenuItem)items.DropDownItems.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
+        var menuChangePin = (ToolStripMenuItem)items.DropDownItems.Add("Change PIN…", null, (_, _) => Run(ChangePinAction));
         ToolStripMenuItem[] topAddItems = [menuAddPassword, menuAddNote];
         ToolStripMenuItem[] topSelectionOnlyItems = [menuView, menuEdit, menuDelete, menuRevoke, menuCopyUser, menuCopySecret];
         updateItemMenuState = () =>
@@ -268,6 +310,7 @@ public sealed class MainForm : Form
                 addItem.Enabled = unlocked;
             foreach (var menuItem in topSelectionOnlyItems)
                 menuItem.Enabled = hasSelection;
+            menuChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
         };
         items.DropDownOpening += (_, _) => updateItemMenuState();
         updateItemMenuState();
@@ -293,6 +336,7 @@ public sealed class MainForm : Form
         var ctxRevoke = (ToolStripMenuItem)listMenu.Items.Add("Mark signing key compromised…", null, (_, _) => Run(RevokeSignerAction));
         var ctxCopyUser = (ToolStripMenuItem)listMenu.Items.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
         var ctxCopySecret = (ToolStripMenuItem)listMenu.Items.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
+        var ctxChangePin = (ToolStripMenuItem)listMenu.Items.Add("Change PIN…", null, (_, _) => Run(ChangePinAction));
         ToolStripMenuItem[] selectionOnlyItems = [ctxView, ctxEdit, ctxDelete, ctxRevoke, ctxCopyUser, ctxCopySecret];
         FormAppearance.StyleMenu(listMenu);
         listMenu.Opening += (_, e) =>
@@ -308,6 +352,7 @@ public sealed class MainForm : Form
             ctxUnlock.Enabled = hasSelection;
             foreach (var menuItem in selectionOnlyItems)
                 menuItem.Enabled = hasSelection;
+            ctxChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
         };
         list.MouseDown += (_, e) =>
         {
@@ -363,8 +408,11 @@ public sealed class MainForm : Form
             ageAlertShownInSession = false;
             Run(() => CheckPasswordAgeAlert());
         };
+        pkiReminderTimer.Tick += (_, _) => CheckPkiCertificateReminders();
         Shown += (_, _) =>
         {
+            CheckPkiCertificateReminders();
+            pkiReminderTimer.Start();
             if (SessionSecurity.IsLocked)
             {
                 OnLocked(this, EventArgs.Empty);
@@ -497,6 +545,7 @@ public sealed class MainForm : Form
     internal void RestoreFromTray()
     {
         if (IsDisposed || Disposing) return;
+        CheckPkiCertificateReminders();
         if (SessionSecurity.IsLocked)
         {
             ApplyLockedPresentation();
@@ -514,6 +563,33 @@ public sealed class MainForm : Form
         WindowState = FormWindowState.Normal;
         Activate();
         UpdateTrayToggle();
+    }
+
+    private void CheckPkiCertificateReminders()
+    {
+        if (IsDisposed || Disposing)
+            return;
+        try
+        {
+            controller.CheckPkiCertificateReminders(DateTimeOffset.UtcNow,
+                PkiReminderPresenter ?? ShowPkiCertificateReminder);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            // A background reminder should not interrupt login or vault use.
+        }
+    }
+
+    private void ShowPkiCertificateReminder(IReadOnlyList<PkiCertificateNotice> notices)
+    {
+        string dates = string.Join(Environment.NewLine, notices.Select(notice =>
+        {
+            string unit = notice.DaysRemaining == 1 ? "day" : "days";
+            return $"{notice.Role} expires {notice.ExpiresUtc.ToLocalTime():d} ({notice.DaysRemaining} {unit}).";
+        }));
+        tray.ShowBalloonTip(12000, "VAULTEE PKI certificate expiry",
+            dates + Environment.NewLine + "Create and verify an encrypted export while you can still unlock your vault.",
+            ToolTipIcon.Warning);
     }
 
     private void UnlockVaultWithCertificates(string? encThumbprint, string? signThumbprint)
@@ -572,6 +648,7 @@ public sealed class MainForm : Form
         Activate();
         UpdateTrayToggle();
         ageAlertShownInSession = false;
+        CheckPkiCertificateReminders();
         Run(() => CheckPasswordAgeAlert());
         ageCheckTimer.Start();
     }
@@ -579,6 +656,10 @@ public sealed class MainForm : Form
 
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<IWin32Window, string, string>? RevocationWarningHandler { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<IReadOnlyList<PkiCertificateNotice>>? PkiReminderPresenter { get; set; }
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<IWin32Window, string, string>? PkiExpiryWarningHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<IWin32Window, string, string>? PinLockoutWarningHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
@@ -591,6 +672,55 @@ public sealed class MainForm : Form
 
     internal static string BuildExportFileName(DateTime timestamp) =>
         "Vaultee-" + timestamp.ToString("yyyyMMdd-HHmmss") + ".vaultee";
+
+    internal static string BuildPortableExportFileName(DateTime timestamp) =>
+        "Vaultee-portable-" + timestamp.ToString("yyyyMMdd-HHmmss") + ".vaultee";
+
+    private void ExportPortableVault()
+    {
+        if (controller.RequiresHardwareEnrollment && controller.ReadHardwareBinding()?.Mode != VaultHardwareBinding.Tpm)
+        {
+            MessageBox.Show(this, "Portable export is available for TPM-backed vaults. Card vaults move with their card or recovery card.",
+                "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using var choice = new PortableExportChoiceForm();
+        if (choice.ShowDialog(this) != DialogResult.OK || choice.Choice is not { } kind)
+            return;
+        using var dlg = new SaveFileDialog
+        {
+            Filter = "Encrypted vault|*.vaultee",
+            DefaultExt = "vaultee",
+            FileName = BuildPortableExportFileName(DateTime.Now)
+        };
+        if (dlg.ShowDialog(this) != DialogResult.OK)
+            return;
+        if (kind == ExportSecretKind.GeneratedCode)
+        {
+            using var code = VaultTransfer.GenerateExportCode();
+            string phrase = VaultMnemonic.ToPhrase(code.Span);
+            controller.ExportPortable(dlg.FileName, code, kind);
+            status.Text = "Portable export saved. Write down the code, then delete the file after importing.";
+            using var sheet = new RecoverySheetForm(phrase, "Portable export code", "Your export code",
+                "Write it down before closing.",
+                "This code plus the portable file opens your vault on any computer, together with the recovery phrase and each record PIN. " +
+                "Store the code separately from the file, and delete the file after importing.",
+                "Vaultee portable export code", "Vaultee export code");
+            sheet.ShowDialog(this);
+        }
+        else
+        {
+            using var prompt = new ExportPasswordForm(requireConfirmation: true);
+            if (prompt.ShowDialog(this) != DialogResult.OK || prompt.Result is not { } secret)
+                return;
+            using (secret)
+            {
+                prompt.Result = null;
+                controller.ExportPortable(dlg.FileName, secret, kind);
+            }
+            status.Text = "Portable export saved. Keep the password separate from the file; delete the file after importing.";
+        }
+    }
 
     internal static string ResolveDeploymentReportPath(string fileName, string appDirectory)
     {
@@ -622,6 +752,14 @@ public sealed class MainForm : Form
         catch (RecoveryCertificateUnavailableException ex)
         {
             MessageBox.Show(owner ?? this, ex.Message, "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+        catch (PkiCertificateExpiredException ex)
+        {
+            const string caption = "Vaultee — PKI certificate expired";
+            if (PkiExpiryWarningHandler is not null)
+                PkiExpiryWarningHandler(owner ?? this, ex.Message, caption);
+            else
+                MessageBox.Show(owner ?? this, ex.Message, caption, MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
         catch (SmartCardMonitoringException ex)
         {
@@ -715,6 +853,26 @@ public sealed class MainForm : Form
         string? file = dialogs.SelectFile(owner);
         if (file is null)
             return false;
+        ExportPeek peek = VaultTransfer.PeekExport(file);
+        if (peek is { Version: 2, SecretKind: { } portableKind })
+        {
+            using var portableSigner = dialogs.SelectSigner(owner, controller.SignCert);
+            if (portableSigner is null)
+                return false;
+            using var secret = dialogs.ReadExportSecret(owner, portableKind);
+            if (secret is null)
+                return false;
+            using var archive = controller.ReadPortableImport(file, portableSigner, secret);
+            using var portableMaster = dialogs.ReadPhrase(owner);
+            if (portableMaster is null)
+                return false;
+            if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(portableMaster.Span, archive.Snapshot.Identity.VaultId), archive.Snapshot.MasterVerifier))
+                throw new InvalidOperationException("Incorrect recovery phrase.");
+            if (!dialogs.ConfirmReplacement(owner, archive.Snapshot))
+                return false;
+            controller.ImportPortable(archive, portableMaster, () => VaultImportDialogs.ReadPhrase(owner, null, true), lease);
+            return true;
+        }
         using var sourceSigner = dialogs.SelectSigner(owner, controller.SignCert);
         if (sourceSigner is null)
             return false;
@@ -765,6 +923,8 @@ public sealed class MainForm : Form
             SessionSecurity.Locked -= OnLocked;
             ageCheckTimer.Stop();
             ageCheckTimer.Dispose();
+            pkiReminderTimer.Stop();
+            pkiReminderTimer.Dispose();
             CloseAgeAlert();
             unlockForm.ForceClose();
             unlockForm.Dispose();

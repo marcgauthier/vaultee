@@ -11,4 +11,4 @@
     <RootNamespace>Vaultee.Core</RootNamespace>
   </PropertyGroup>
 
-<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/PinLockoutStore.cs;Storage/VaultTransfer.cs" /></ItemGroup></Project>
+<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/PinLockoutStore.cs;Storage/VaultTransfer.cs;Storage/VaultTransferPortable.cs" /></ItemGroup></Project>

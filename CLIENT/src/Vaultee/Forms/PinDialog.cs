@@ -73,6 +73,13 @@ public sealed class PinDialog : SecretForm
         var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
         var btnOk = new Button { Text = "OK", Width = 90 };
         btnOk.Click += OnOk;
+        if (_confirm is null)
+            _pin.Completed += (_, _) => { if (!IsDisposed && !Disposing) btnOk.PerformClick(); };
+        else
+        {
+            _pin.Completed += (_, _) => { if (!IsDisposed && !Disposing) _confirm.Focus(); };
+            _confirm.Completed += (_, _) => { if (!IsDisposed && !Disposing) btnOk.PerformClick(); };
+        }
         bottom.Controls.Add(btnCancel);
         bottom.Controls.Add(btnOk);
 

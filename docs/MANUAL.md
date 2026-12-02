@@ -50,6 +50,12 @@ Whenever you restart Vaultee on an existing vault—or restore Vaultee after it 
 
 Closing (`X`) or minimizing the Login window hides it to the system tray without stopping Vaultee.
 
+### PKI card certificate expiry
+
+Vaultee shows tray reminders when an enrolled PKI encryption or signing certificate has 30, 14, or 7 days left, then daily until it expires. Reminders can appear while the vault is locked or minimized. If Vaultee was closed when a reminder was due, it shows the latest applicable reminder when it runs again. A certificate must have been visible to Vaultee at least once so it can learn its expiration date.
+
+Create and verify an encrypted export before the certificate expires. If either enrolled certificate expires, the next unlock identifies the affected certificate role. To recover, enroll new hardware in a new vault and follow [Import encrypted vault](#import-encrypted-vault) using an existing export, the required keys, the recovery phrase, and each record PIN.
+
 ---
 
 ## 4. Main Vault Window & System Tray
@@ -99,6 +105,12 @@ Creates a portable, signed, AES-GCM encrypted `.vaultee` archive of your entire 
 - **What is exported**: All encrypted records, metadata, vault identity, and signer history.
 - **What is NOT exported**: Private keys, record PINs, and the DPAPI-protected local master blob. To import on another PC you will need the `.vaultee` file, your 12-word recovery phrase, the matching encryption/recovery certificate, and the trusted signing certificate.
 
+### Export portable vault (TPM)…
+Available only for TPM-backed vaults. Creates a version 2 `.vaultee` archive that opens on another computer without the source TPM chip or a recovery card.
+- **Inputs**: Choose the protection — a **generated export code** (twelve random words shown once; recommended) or **your own password** (at least 12 characters, typed twice) — then choose a destination file name (default `Vaultee-portable-YYYYMMDD-HHMMSS.vaultee`). You cannot overwrite the active `vault.vlt` file.
+- **Security levels**: TPM-bound export (strongest, useless off-chip) above portable-with-code (128 random bits, infeasible to guess) above portable-with-password (only as strong as your password against offline guessing). See the security guide's portable-export levels.
+- **Handling**: The file plus its code/password opens your vault on any computer together with the recovery phrase and record PINs. Store them separately, never send them together, and delete the file after the destination import is verified. An export's code/password cannot be changed afterwards.
+
 ### Import encrypted vault…
 Replaces the local vault with a portable `.vaultee` archive (import **replaces** rather than merges).
 - **Inputs**:
@@ -107,6 +119,7 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
   3. If the enrolled destination key cannot open the archive, select its source or recovery card. Enter the exported vault's **12-word recovery phrase**.
   4. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
   5. Enter each restored record's PIN as requested. Vaultee reseals and signs the records for the enrolled destination hardware before replacing the vault.
+- **Portable files**: after step 2, Vaultee detects a portable (version 2) archive and asks for its 12-word export code or export password instead of a card. The recovery phrase, per-record resealing to the destination hardware, backup, and confirmation work as above. No password-derived material remains in the imported vault.
 - **Safety & trust**: Vaultee verifies archive signatures with the source certificate you independently trust. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
 
 ### Recovery sheet…
@@ -174,8 +187,8 @@ Opens the standalone **Create a strong password** generator dialog:
 ## 6. Items Menu & ListView Right-Click Context Menu
 
 All **Items** menu commands are also available by right-clicking the vault list.
-- When **no item is selected**, only **Add password** and **Add secure note** are enabled; selection-dependent actions (`View`, `Edit`, `Delete`, `Mark signing key compromised…`, `Copy username`, `Copy password / note`) are disabled and **Unlock** is hidden.
-- When **an item is selected**, all item actions are enabled and **Unlock** appears in the right-click context menu.
+- When **no item is selected**, only **Add password** and **Add secure note** are enabled; selection-dependent actions (`View`, `Edit`, `Delete`, `Mark signing key compromised…`, `Copy username`, `Copy password / note`, `Change PIN…`) are disabled and **Unlock** is hidden.
+- When **an item is selected**, all item actions are enabled and **Unlock** appears in the right-click context menu, except **Change PIN…**, which additionally requires the item to be unlocked first.
 - When the vault is **locked**, the context menu cannot be opened.
 
 ### Add password
@@ -232,6 +245,11 @@ Copies the selected item's **Username** from vault metadata to the clipboard (ex
 ### Copy password / note
 Decrypts the selected item (prompting for its 6-digit PIN if not cached) and copies its **Password** (or **Content** for a secure note) to the clipboard, then immediately clears the decrypted record from memory.
 
+### Change PIN…
+Replaces the selected item's 6-digit record PIN. Enabled only while the item is unlocked (its PIN is cached for the current seal); unlock the item first.
+- Prompts you to enter and confirm the new 6-digit PIN. The record is immediately re-encrypted (record version increments) and the new PIN is cached for the current seal.
+- The previous PIN stops working as soon as the change completes.
+
 Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and phrase fields block native copy, cut and context menus, including while a password is revealed. Type record PINs using the number row or numeric keypad. Record PIN fields block paste. Other editable secret fields support keyboard paste.
 - Copied secrets are marked with Windows clipboard exclusion formats (no Win+V history or cloud sync) and automatically cleared after **30 seconds**, on row selection change, on vault lock, or on exit—without overwriting anything another application copies in the meantime.
 
@@ -280,6 +298,8 @@ Remote account adoption, server sync, and legacy data migration are not part of 
 2. Install Vaultee on the destination PC and select the matching encryption or recovery card. Keep a verified copy of the source's public signing certificate available for the import picker.
 3. Import the `.vaultee` file (**File → Import encrypted vault…**) and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
 
+For a TPM-backed vault without a recovery card, use **File → Export portable vault (TPM)…** on the source PC instead of step 1, choosing the generated export code or your own password. On the destination PC, create that computer's own vault first (enrolling its TPM), then import the portable file: enter the export code/password when asked, followed by the source recovery phrase and each record PIN. Records are resealed to the destination TPM during import. Delete the portable file after verifying the import, and keep its code/password stored separately from the file at all times.
+
 ### Backup Integrity & Damage Recovery
 - Normal saves flush a unique temporary file on the same volume before atomic replacement and retain `vault.vlt.previous`. Interrupted temporary files are never promoted automatically.
 - Corrupt or unreadable local files fail closed and never trigger automatic re-enrollment or empty-vault creation.
@@ -326,6 +346,24 @@ All binary integers are little-endian except the frame nonce counter and frame A
    - After decryption, the embedded current signer must match the independently selected signer and must not be revoked, and every enclosed record is individually schema-validated and signature-verified.
    - On import, Vaultee checks the entered recovery phrase against `MasterVerifier`, re-protects the master with destination-user DPAPI, preserves known same-vault revocations (rejecting any differing copies signed by revoked keys or locally revoked archive signers), and commits atomically.
    - Already-exported `.vaultee` files cannot be retroactively updated; they keep their original card, recovery phrase, and PIN requirements.
+
+### Transfer Envelope Version 2 (`.vaultee`, portable TPM export)
+
+Same conventions as version 1 (little-endian `i32` lengths, bounds-checked before allocation; big-endian frame counters). The payload JSON keeps the version 1 portable shape (no `Hardware`, empty `DeviceMaster`), and records travel byte-identically; the password translation lives only in the envelope, which the trailing signature covers in full.
+
+1. **Header (in order)**:
+   - ASCII magic `VAULTEE-EXPORT-2` (no null terminator).
+   - Total decrypted snapshot payload length (`i32`).
+   - Primary RSA-OAEP-SHA256 wrap of the fresh 32-byte archive key, exactly as in version 1.
+   - Optional recovery RSA-OAEP-SHA256 wrap of the same key, exactly as in version 1.
+   - Password block: `i32` length (must be exactly `81`), one kind byte (`1` = generated code, `2` = user password; a display hint only), 16-byte salt, `i32` PBKDF2-HMAC-SHA256 iteration count (accepted `100,000`–`10,000,000`; writers use `600,000`), 12-byte nonce, and the 48-byte AES-256-GCM wrap of the archive key. AAD is `SHA256` of every preceding envelope byte. A wrong secret fails GCM authentication with no kind distinction.
+   - Record wrap section: `i32` entry count (`0`–`10,000`, must equal the payload record count with no duplicates and exact id agreement), then that many fixed 76-byte entries: raw 16-byte record id, 12-byte nonce, 48-byte AES-256-GCM wrap of the record's random card key under the archive key. AAD is `VAULTEE/PORTABLE-WRAP/2` plus the record id, `u64be` record version, and raw 32-byte wrapping key id.
+   - Random 4-byte nonce prefix.
+2. **Encrypted Payload Frames**: identical framing, nonces, AAD, and terminal-frame rules as version 1, over the header hash of the version 2 header above.
+3. **Signature & Destination Verification**:
+   - The trailing RSA-PSS-SHA256 signature covers every preceding byte and is verified before any password KDF or decryption, with the independently trusted source key only.
+   - After decryption, the embedded signer must match the trusted signer and must not be revoked; every record is schema- and signature-verified; every wrap tag is verified before any record PIN is requested.
+   - Import additionally requires the export secret and the recovery phrase, then reseals every record to the destination hardware: imported vaults contain no password-derived material. Version 1 readers reject version 2 files as an unsupported format, and vice versa.
 
 ### Architecture & Validation Reference
 Vaultee's solution is split into `Vaultee.Core` (cryptography, signing, single-file storage, transfer framing, and reporting) and `Vaultee` (Windows Forms UI, session/tray lifecycle, and controller orchestration). For automated controller, UI, smart-card, and manual validation details, see the [test coverage and execution guide](../CLIENT/tests/README.md).

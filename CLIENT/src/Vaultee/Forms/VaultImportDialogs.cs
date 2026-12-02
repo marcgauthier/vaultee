@@ -9,6 +9,7 @@ internal interface IVaultImportDialogs
     string? SelectFile(Form owner);
     X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner);
     SecretBuffer? ReadPhrase(Form owner);
+    SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind);
     bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate);
 }
 
@@ -27,6 +28,25 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
     }
 
     public SecretBuffer? ReadPhrase(Form owner) => ReadPhrase(owner, null, false);
+
+    public SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind)
+    {
+        if (kind == ExportSecretKind.GeneratedCode)
+        {
+            using var form = new VaultMasterEntryForm(null, false, "export code");
+            if (form.ShowDialog(owner) != DialogResult.OK)
+                return null;
+            var result = form.Result;
+            form.Result = null;
+            return result;
+        }
+        using var password = new ExportPasswordForm(requireConfirmation: false);
+        if (password.ShowDialog(owner) != DialogResult.OK)
+            return null;
+        var secret = password.Result;
+        password.Result = null;
+        return secret;
+    }
 
     public X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner)
     {

@@ -35,13 +35,13 @@ public sealed class VaultMasterEntryForm : SecretForm
 
     public VaultMasterEntryForm() : this(null, false) { }
 
-    internal VaultMasterEntryForm(CancellationToken? unlockAttempt, bool authorizeRecovery)
+    internal VaultMasterEntryForm(CancellationToken? unlockAttempt, bool authorizeRecovery, string secretLabel = "recovery phrase")
     {
         this.unlockAttempt = unlockAttempt;
         FormAppearance.Initialize(this);
         _ = Handle; // Capture exclusion must succeed before populating secret controls.
         Text = "Vault master required";
-        _txtPhrase.AccessibleName = "Recovery phrase";
+        _txtPhrase.AccessibleName = char.ToUpperInvariant(secretLabel[0]) + secretLabel[1..];
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(480, 360);
         MinimizeBox = false;
@@ -55,7 +55,7 @@ public sealed class VaultMasterEntryForm : SecretForm
         };
         _lblInfo.Text = authorizeRecovery
             ? "The enrolled signing key could not authorize this action. Enter the current local vault's 12-word recovery phrase to authorize recovery, or cancel."
-            : "Enter the 12-word recovery phrase for the vault you are importing.";
+            : $"Enter the 12-word {secretLabel} for the vault you are importing.";
         grid.Controls.Add(_lblInfo, 0, grid.RowCount++);
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         grid.Controls.Add(_txtPhrase, 0, grid.RowCount++);
@@ -70,7 +70,7 @@ public sealed class VaultMasterEntryForm : SecretForm
         grid.Controls.Add(bottom, 0, grid.RowCount++);
         grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(grid);
-        FormAppearance.Heading(this, authorizeRecovery ? "Authorize vault recovery" : "Restore your vault", "Enter your recovery phrase to continue.");
+        FormAppearance.Heading(this, authorizeRecovery ? "Authorize vault recovery" : "Restore your vault", $"Enter your {secretLabel} to continue.");
     }
 
     private void NotifyError(string message)

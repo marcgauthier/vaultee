@@ -99,6 +99,15 @@ Test execution, code verification, compliance certification, and security auditi
 - [x] Encrypt and sign portable `.vaultee` archives with ordered GCM frames and a terminal frame, excluding device master, PINs, and private keys.
   Source: [VaultTransfer.cs:12](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:12), [VaultTransfer.cs:94](../CLIENT/src/Vaultee.Core/Storage/VaultTransfer.cs:94).
 
+- [x] Authenticate portable (version 2) archives end to end: signature verification before any password KDF, bounded KDF cost, per-record wrap AAD bound to record id/version/key, exact wrap/record agreement, and mutual version rejection with version 1.
+  Source: [VaultTransferPortable.cs:41](../CLIENT/src/Vaultee.Core/Storage/VaultTransferPortable.cs:41), [VaultTransferPortable.cs:132](../CLIENT/src/Vaultee.Core/Storage/VaultTransferPortable.cs:132), [VaultTransferPortable.cs:370](../CLIENT/src/Vaultee.Core/Storage/VaultTransferPortable.cs:370), [VaultTransferPortable.cs:580](../CLIENT/src/Vaultee.Core/Storage/VaultTransferPortable.cs:580).
+
+- [x] Restrict portable export to TPM-backed vaults and mandatorily reseal every imported record to the destination hardware, so no password-derived material survives an import.
+  Source: [AppController.cs:941](../CLIENT/src/Vaultee/Services/AppController.cs:941), [AppController.cs:955](../CLIENT/src/Vaultee/Services/AppController.cs:955), [AppController.cs:964](../CLIENT/src/Vaultee/Services/AppController.cs:964), [RecordCrypto.cs:242](../CLIENT/src/Vaultee.Core/Crypto/RecordCrypto.cs:242).
+
+- [x] Collect portable-export consent and secrets through capture-excluded dialogs with minimum-length and confirmation checks, clearing buffers on close and cancellation.
+  Source: [PortableExportChoiceForm.cs](../CLIENT/src/Vaultee/Forms/PortableExportChoiceForm.cs), [ExportPasswordForm.cs](../CLIENT/src/Vaultee/Forms/ExportPasswordForm.cs), [MainForm.cs:127](../CLIENT/src/Vaultee/Forms/MainForm.cs:127), [VaultImportDialogs.cs](../CLIENT/src/Vaultee/Forms/VaultImportDialogs.cs).
+
 - [x] Verify the recovery phrase and require explicit confirmation before replacing a vault on import, creating a protected pre-import backup first.
   Source: [MainForm.cs:710](../CLIENT/src/Vaultee/Forms/MainForm.cs:710), [LocalVaultStore.cs:302](../CLIENT/src/Vaultee.Core/Storage/LocalVaultStore.cs:302).
 

@@ -20,19 +20,33 @@ public sealed class RecoverySheetForm : SecretForm
     private const int ModulePixels = 6;
 
     private readonly CancellationToken _session;
+    private readonly string _printTitle;
+    private readonly string _documentName;
     private string? _phrase;
     private readonly Label _lblWords = new() { AutoSize = true, Font = new Font(FontFamily.GenericMonospace, 11) };
     private readonly PictureBox _picQr = new() { SizeMode = PictureBoxSizeMode.CenterImage };
     private readonly Label _lblWarn = new() { AutoSize = true, MaximumSize = new Size(550, 0) };
 
     public RecoverySheetForm(string phrase)
+        : this(phrase, "Vault recovery sheet", "Your recovery phrase", "Keep a private copy somewhere safe.",
+            "These words, the matching smart card or recovery private key, and each record PIN are required on a new device. " +
+            "Store this sheet where only you can reach it. A lost sheet matters only if every " +
+            "device copy is also gone — but without any copy, the records stay sealed forever.",
+            "Vaultee vault recovery sheet", "Vaultee recovery sheet")
+    {
+    }
+
+    public RecoverySheetForm(string phrase, string title, string heading, string subheading, string warning,
+        string printTitle, string documentName)
     {
         ArgumentException.ThrowIfNullOrEmpty(phrase);
         _session = SessionSecurity.OperationToken;
+        _printTitle = printTitle;
+        _documentName = documentName;
         FormAppearance.Initialize(this);
         _phrase = phrase;
         _ = Handle; // Capture exclusion must succeed before showing secret controls.
-        Text = "Vault recovery sheet";
+        Text = title;
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(608, 620);
         MinimizeBox = false;
@@ -48,9 +62,7 @@ public sealed class RecoverySheetForm : SecretForm
         _picQr.Image = RenderQr(phrase);
         _picQr.Width = _picQr.Image.Width;
         _picQr.Height = _picQr.Image.Height;
-        _lblWarn.Text = "These words, the matching smart card or recovery private key, and each record PIN are required on a new device. " +
-            "Store this sheet where only you can reach it. A lost sheet matters only if every " +
-            "device copy is also gone — but without any copy, the records stay sealed forever.";
+        _lblWarn.Text = warning;
 
         var grid = new TableLayoutPanel
         {
@@ -81,7 +93,7 @@ public sealed class RecoverySheetForm : SecretForm
 
         Controls.Add(grid);
         Controls.Add(bottom);
-        FormAppearance.Heading(this, "Your recovery phrase", "Keep a private copy somewhere safe.");
+        FormAppearance.Heading(this, heading, subheading);
     }
 
     // Renders the fixed 45x45 matrix with a 4-module quiet zone. Dark
@@ -148,7 +160,7 @@ public sealed class RecoverySheetForm : SecretForm
         using var title = new Font(FontFamily.GenericSansSerif, 16, FontStyle.Bold);
         using var body = new Font(FontFamily.GenericMonospace, 12);
         using var small = new Font(FontFamily.GenericSansSerif, 9);
-        g.DrawString("Vaultee vault recovery sheet", title, Brushes.Black, args.MarginBounds.Left, y);
+        g.DrawString(_printTitle, title, Brushes.Black, args.MarginBounds.Left, y);
         y += 40;
         for (int i = 0; i < words.Length; i++)
         {
@@ -183,7 +195,7 @@ public sealed class RecoverySheetForm : SecretForm
         if (!CanPrint())
             return;
 
-        using var doc = new PrintDocument { DocumentName = "Vaultee recovery sheet" };
+        using var doc = new PrintDocument { DocumentName = _documentName };
         // Recheck at the printer callbacks without holding the session gate across a driver call.
         doc.BeginPrint += (_, args) => args.Cancel |= !CanPrint();
         doc.PrintPage += PrintRecoveryPage;

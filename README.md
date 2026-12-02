@@ -33,7 +33,7 @@ Run Vaultee from your normal Windows account. Both portable use and `/install` w
 1. Open the downloaded executable directly, or run `Vaultee.exe /install` from a regular terminal to install it for your Windows account. The installer places the app in `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers to start Vaultee at sign-in. Vault data lives in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
 2. Select encryption and signing certificates, then choose **Create vault** or **Import vault**. New-vault setup tests card decryption and signing. Store the displayed recovery phrase safely.
 3. On later launches, unlock with the vault's enrolled signing key. If it is lost, the local recovery procedure uses your current phrase and an encryption or recovery card. Add passwords or secure notes from **Items**. All saves and deletes work locally.
-4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup.
+4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup. TPM-backed vaults without a recovery card can use **File → Export portable vault (TPM)…** instead, protected by a generated export code or your own password; handle that file as a full secret copy (see the security levels).
 5. On the destination PC, select the matching encryption or recovery card and use the source's independently trusted public signing certificate in the import picker. Import the file and enter the source vault's recovery phrase. Opening individual records still requires their original card/recovery key and record PIN.
 
 Imports validate the signed archive and every record before confirmation. Import replaces the current vault, rather than merging it. Existing data is backed up before replacement; a backup failure prevents replacement. No private keys, PINs, or vault-master entropy are exported. Copying the DPAPI-bound active file to another Windows profile is not a transfer method.
@@ -64,9 +64,9 @@ Detailed test coverage, group filters, hardware configuration and manual accepta
 
 See the [download page](docs/DOWNLOAD.md), [user manual & format reference](docs/MANUAL.md), [security architecture](docs/SECURITY.md), [security controls](docs/CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
 
-## Reporting security vulnerabilities
+## Reporting a bug or a security vulnerability
 
-To report a security vulnerability privately, please email [marc.gauthier3@gmail.com](mailto:marc.gauthier3@gmail.com). Do not include real passwords, PINs, private keys, recovery phrases, or vault files in your report.
+To report an issue privately, please email [marc.gauthier3@gmail.com](mailto:marc.gauthier3@gmail.com). Do not include real passwords, PINs, private keys, recovery phrases, or vault files in your report.
 
 ## Contributions, bug reports, and change requests
 

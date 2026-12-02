@@ -12,6 +12,7 @@ MnemonicTests.Register();
 QrTests.Register();
 LocalVaultTests.Register();
 MalformedArchiveTests.Register();
+PortableExportTests.Register();
 OwnershipTests.Register();
 PasswordAgeReportTests.Register();
 PinLockoutTests.Register();

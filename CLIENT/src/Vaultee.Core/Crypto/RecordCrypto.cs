@@ -226,76 +226,106 @@ public static class RecordCrypto
         }
         try
         {
-            SecretActionContext.Check();
-            if (aesKey.Length != Pwv2Constants.AesKeySize)
-            {
-                throw new VaultKeyException("Unwrapped record key has a bad length.");
-            }
-            byte[] aad = VaultSignatures.RecordAad(
-                context.UserId, StrictJson.DecodeHexBytes(context.VaultId),
-                component.RecordId, component.RecordVersion,
-                context.EncryptionAlg, context.Compression, context.WrapAlg,
-                component.Sealed.KeyId);
-            try
-            {
-                SecretBuffer compressed = new(component.Sealed.Ciphertext.Length);
-                try
-                {
-                    SecretBuffer? pinUsed = null;
-                    try
-                    {
-                        if (pinCandidates is null)
-                        {
-                            try
-                            {
-                                using (var gcm = new AesGcm(aesKey.Span, Pwv2Constants.TagSize))
-                                {
-                                    gcm.Decrypt(component.Sealed.Nonce, component.Sealed.Ciphertext, component.Sealed.Tag, compressed.Span, aad);
-                                }
-                            }
-                            catch (CryptographicException ex)
-                            {
-                                throw new VaultAuthException("Record authentication failed: data corrupted or tampered.", ex);
-                            }
-                        }
-                        else
-                        {
-                            TryOpenWithPins(component.Sealed, compressed, aad, aesKey, pinCandidates, component.Sealed.PinKdf, vaultMaster, fallbackVaultMaster, out pinUsed);
-                        }
-                        SecretBuffer plaintext = SecretGzip.Decompress(compressed, Pwv2Limits.MaxRecordExpanded);
-                        try
-                        {
-                            SecretRecord parsed = ParseRecord(plaintext, context, component);
-                            if (pinUsed is not null)
-                            {
-                                parsed.PinUtf8 = pinUsed;
-                                pinUsed = null;
-                            }
-                            return parsed;
-                        }
-                        finally
-                        {
-                            SecureClear.Bytes(plaintext);
-                        }
-                    }
-                    finally
-                    {
-                        pinUsed?.Dispose();
-                    }
-                }
-                finally
-                {
-                    SecureClear.Bytes(compressed);
-                }
-            }
-            finally
-            {
-                SecureClear.Bytes(aad);
-            }
+            return OpenRecordWithCardKey(component, context, lease, pinCandidates, vaultMaster, fallbackVaultMaster, aesKey);
         }
         finally
         {
             SecureClear.Bytes(aesKey);
+        }
+    }
+
+    // Opens with an already-unwrapped card key. Portable import
+    // supplies keys from the archive's authenticated export wraps
+    // instead of an RSA unwrap; the caller retains ownership of
+    // cardKey and must clear it. PIN, master, metadata, and
+    // authentication behavior are identical to OpenRecord.
+    public static SecretRecord OpenRecordWithCardKey(
+        RecordComponent component,
+        RecordOpenContext context,
+        SecretOperationLease.Lease lease,
+        IReadOnlyList<SecretBuffer>? pinCandidates,
+        SecretBuffer? vaultMaster,
+        SecretBuffer? fallbackVaultMaster,
+        SecretBuffer cardKey)
+    {
+        ArgumentNullException.ThrowIfNull(component);
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(lease);
+        ArgumentNullException.ThrowIfNull(cardKey);
+        if (context.ExpectedMetadata is null)
+        {
+            throw new VaultFormatException("Open requires the verified index entry.");
+        }
+        if (context.ExpectedMetadata.RecordId != component.RecordId ||
+            context.ExpectedMetadata.RecordVersion != component.RecordVersion)
+        {
+            throw new VaultFormatException("Index entry does not match the selected record.");
+        }
+        SecretActionContext.Check();
+        if (cardKey.Length != Pwv2Constants.AesKeySize)
+        {
+            throw new VaultKeyException("Unwrapped record key has a bad length.");
+        }
+        byte[] aad = VaultSignatures.RecordAad(
+            context.UserId, StrictJson.DecodeHexBytes(context.VaultId),
+            component.RecordId, component.RecordVersion,
+            context.EncryptionAlg, context.Compression, context.WrapAlg,
+            component.Sealed.KeyId);
+        try
+        {
+            SecretBuffer compressed = new(component.Sealed.Ciphertext.Length);
+            try
+            {
+                SecretBuffer? pinUsed = null;
+                try
+                {
+                    if (pinCandidates is null)
+                    {
+                        try
+                        {
+                            using (var gcm = new AesGcm(cardKey.Span, Pwv2Constants.TagSize))
+                            {
+                                gcm.Decrypt(component.Sealed.Nonce, component.Sealed.Ciphertext, component.Sealed.Tag, compressed.Span, aad);
+                            }
+                        }
+                        catch (CryptographicException ex)
+                        {
+                            throw new VaultAuthException("Record authentication failed: data corrupted or tampered.", ex);
+                        }
+                    }
+                    else
+                    {
+                        TryOpenWithPins(component.Sealed, compressed, aad, cardKey, pinCandidates, component.Sealed.PinKdf, vaultMaster, fallbackVaultMaster, out pinUsed);
+                    }
+                    SecretBuffer plaintext = SecretGzip.Decompress(compressed, Pwv2Limits.MaxRecordExpanded);
+                    try
+                    {
+                        SecretRecord parsed = ParseRecord(plaintext, context, component);
+                        if (pinUsed is not null)
+                        {
+                            parsed.PinUtf8 = pinUsed;
+                            pinUsed = null;
+                        }
+                        return parsed;
+                    }
+                    finally
+                    {
+                        SecureClear.Bytes(plaintext);
+                    }
+                }
+                finally
+                {
+                    pinUsed?.Dispose();
+                }
+            }
+            finally
+            {
+                SecureClear.Bytes(compressed);
+            }
+        }
+        finally
+        {
+            SecureClear.Bytes(aad);
         }
     }
 

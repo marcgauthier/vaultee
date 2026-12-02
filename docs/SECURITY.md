@@ -105,6 +105,23 @@ Backups are snapshots. **Older exports retain their original certificate, recove
 
 The local `.previous` and `.before-import-*` backup files remain DPAPI-bound to the Windows profile; they are not portable exports. No backup can recreate a lost private key or forgotten record PIN.
 
+## Portable TPM exports and their security levels
+
+A TPM chip never releases its private key, so a TPM-bound (version 1) export is unreadable on any other computer unless a recovery card was enrolled. **File → Export portable vault (TPM)…** closes that gap for TPM-backed vaults with a version 2 envelope: while the source vault is unlocked, every record's random card key is translated under a fresh archive key, and that archive key is additionally wrapped by a password block (PBKDF2-HMAC-SHA256 with a fresh 16-byte salt at 600,000 iterations, AES-256-GCM). The original RSA wraps are retained, the source TPM still signs the whole file, and import verifies that signature against the independently trusted source certificate before anything else. Import then requires the export secret, the recovery phrase, and each record PIN, and mandatorily reseals every record to the destination TPM: no password-derived material survives an import. Card vaults are intentionally excluded — a card vault already moves with its card or recovery card.
+
+Three levels, strongest first:
+
+1. **TPM-bound export (version 1).** Useless off-chip without the recovery private key. There is nothing to guess offline. Use it whenever the destination has the card or recovery card.
+2. **Portable export with generated code.** The code is 128 random bits shown once as twelve words. Offline guessing is infeasible, but the file plus the code opens the vault on any computer (with phrase and record PINs), with no hardware binding. This is the default portable choice.
+3. **Portable export with your password.** Strength equals your password's entropy times the 600,000-iteration KDF. A short or reused password falls to offline guessing by anyone holding the file. Use at least 12 characters, unique to this export; prefer the generated code.
+
+Handle every portable file as a full secret copy:
+
+1. Store the file and its code/password in different places. Never email them together, never sync both to the same cloud folder, and never keep the code in a file next to the export.
+2. Delete the portable file as soon as the destination import is verified. Vaultee cannot revoke an export: rotating the phrase or re-encrypting the live vault does not change files already exported, and an export's code/password cannot be changed afterwards.
+3. Print the code with the sheet's **Print…** and keep the paper where only you can reach it. The code and password dialogs are capture-excluded, but do not screenshot them and do not leave them open.
+4. On the destination, create that computer's own vault first (enrolling its TPM), then import: the file, the export secret, the source recovery phrase, every record PIN, and the verified source public signing certificate are all required.
+
 ## Limits and validation
 
 The Start Menu shortcut and Installed Apps entry use the icon embedded in the installed executable. The icon travels with the executable as part of the single-file release.

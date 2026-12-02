@@ -11,6 +11,8 @@ internal static class HardwareTests
     internal static void Register()
     {
         TestRunner.Add("hardware/tpm-enrollment-and-restart", TpmEnrollmentAndRestart);
+        TestRunner.Add("hardware/tpm-key-is-non-exportable", TpmKeyIsNonExportable);
+        TestRunner.Add("hardware/tpm-portable-export-roundtrip", TpmPortableRoundtrip);
         TestRunner.Add("hardware/card-create-save-open-export-import", Lifecycle);
         TestRunner.Add("hardware/reseal-preserves-enrolled-card", Renewal);
         TestRunner.Add("windows-login/run-key-roundtrip-and-restore", LoginStartup);
@@ -70,6 +72,125 @@ internal static class HardwareTests
             restarted.Import(archive, master);
             Assert.Equal(binding, restarted.ReadHardwareBinding());
             Check(restarted, id);
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+            if (binding is not null)
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var certificate in store.Certificates.Find(X509FindType.FindByThumbprint, binding.Signing, false))
+                {
+                    using (certificate)
+                        store.Remove(certificate);
+                }
+                TpmVaultKey.DeleteOwnedKey(binding.TpmKeyName!);
+            }
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // The TPM private key must never leave its chip: no export policy, no PIN-less
+    // use, and no private-material export. A different computer therefore holds
+    // no key that can open a TPM-only export; see also
+    // recovery-transfer/tpm-export-to-different-computer.
+    private static void TpmKeyIsNonExportable()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
+            throw new TestSkippedException("Set VAULTEE_TEST_TPM=1 on a disposable Windows TPM test profile.");
+        UiWorkflowTests.Interactive();
+        string directory = Directory.CreateTempSubdirectory("vaultee-tpm-noexport-").FullName;
+        VaultHardwareBinding? binding = null;
+        try
+        {
+            using var pin = SecretBuffer.FromText("517294");
+            string archivePath = Path.Combine(directory, "tpm.vaultee");
+            using (var controller = new AppController(directory))
+            {
+                controller.CreateTpmVault(pin);
+                binding = controller.ReadHardwareBinding();
+                Assert.Equal(VaultHardwareBinding.Tpm, binding!.Mode);
+                using var key = TpmVaultKey.Open(binding.TpmKeyName!, pin);
+                Assert.Equal(CngExportPolicies.None, key.ExportPolicy);
+                using var rsa = new RSACng(key);
+                Assert.Throws<CryptographicException>(() => { rsa.ExportParameters(true); });
+                controller.StageSave(WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "TPM example"));
+                controller.Export(archivePath);
+            }
+
+            SessionSecurity.Lock();
+            using var restarted = new AppController(directory);
+            restarted.ReloadCertificates();
+            SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(pin, attempt));
+            using var signer = restarted.SignCert!.GetRSAPublicKey()!;
+            using var localKey = TpmVaultKey.Open(binding!.TpmKeyName!, pin);
+            using var localRsa = new RSACng(localKey);
+            var archive = VaultTransfer.Read(archivePath, localRsa, signer);
+            Assert.Equal(1, archive.Version);
+            Assert.True(archive.Hardware is null, "A portable export contained the hardware binding.");
+            Assert.Equal(0, archive.DeviceMaster.Length);
+            using var stranger = RSA.Create(2048);
+            Assert.Throws<CryptographicException>(() => VaultTransfer.Read(archivePath, stranger, signer));
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+            if (binding is not null)
+            {
+                using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+                store.Open(OpenFlags.ReadWrite);
+                foreach (var certificate in store.Certificates.Find(X509FindType.FindByThumbprint, binding.Signing, false))
+                {
+                    using (certificate)
+                        store.Remove(certificate);
+                }
+                TpmVaultKey.DeleteOwnedKey(binding.TpmKeyName!);
+            }
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    // Portable export against a real TPM chip: the export translates
+    // record keys through the TPM unwrap, the wrong code fails, and
+    // re-import reseals to the same enrolled TPM with content intact.
+    private static void TpmPortableRoundtrip()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
+            throw new TestSkippedException("Set VAULTEE_TEST_TPM=1 on a disposable Windows TPM test profile.");
+        UiWorkflowTests.Interactive();
+        string directory = Directory.CreateTempSubdirectory("vaultee-tpm-portable-").FullName;
+        VaultHardwareBinding? binding = null;
+        try
+        {
+            using var pin = SecretBuffer.FromText("517294");
+            string file = Path.Combine(directory, "portable.vaultee");
+            using var code = VaultTransfer.GenerateExportCode();
+            using (var controller = new AppController(directory))
+            {
+                controller.CreateTpmVault(pin);
+                binding = controller.ReadHardwareBinding();
+                controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+                controller.StageSave(WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "TPM portable"));
+                controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+            }
+
+            SessionSecurity.Lock();
+            using var restarted = new AppController(directory);
+            restarted.ReloadCertificates();
+            SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(pin, attempt));
+            restarted.PinPrompt = _ => SecretBuffer.FromText("123456");
+            using var wrong = VaultTransfer.GenerateExportCode();
+            Assert.Throws<CryptographicException>(() => restarted.ReadPortableImport(file, restarted.SignCert!, wrong));
+            using var archive = restarted.ReadPortableImport(file, restarted.SignCert!, code);
+            using var master = VaultMnemonic.ToEntropy(restarted.RecoveryPhrase());
+            restarted.ImportPortable(archive, master);
+            Assert.Equal(binding, restarted.ReadHardwareBinding());
+            Check(restarted, restarted.ListRecords().Single().RecordId);
         }
         finally
         {

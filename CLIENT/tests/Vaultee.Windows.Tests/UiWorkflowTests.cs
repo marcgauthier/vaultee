@@ -16,6 +16,8 @@ internal static class UiWorkflowTests
         TestRunner.Add("import-dialog/decline-replacement-keeps-vault", () => ImportCancel(2));
         TestRunner.Add("import-dialog/wrong-phrase-never-requests-confirmation", WrongPhrase);
         TestRunner.Add("import-dialog/confirmed-import-replaces-and-clears-phrase", Confirmed);
+        TestRunner.Add("import-dialog/portable-cancel-secret-keeps-vault", PortableCancelSecret);
+        TestRunner.Add("import-dialog/portable-confirmed-import-replaces", PortableConfirmed);
         TestRunner.Add("ui/search-name-url-username-and-sort", Search);
         TestRunner.Add("ui/tray-minimize-restore-and-dispose", Tray);
         TestRunner.Add("ui/lock-hides-to-tray-and-restore-requires-unlock", LockedTray);
@@ -51,14 +53,20 @@ internal static class UiWorkflowTests
     {
         internal string? File;
         internal string? Phrase;
+        internal string? ExportSecret;
         internal bool Confirm;
         internal int Confirmations;
         internal SecretBuffer? IssuedPhrase;
+        internal SecretBuffer? IssuedExportSecret;
         public string? SelectFile(Form owner) => File;
         public System.Security.Cryptography.X509Certificates.X509Certificate2? SelectSigner(Form owner,
             System.Security.Cryptography.X509Certificates.X509Certificate2? selectedSigner) =>
             selectedSigner is null ? null : new(selectedSigner);
         public SecretBuffer? ReadPhrase(Form owner) => IssuedPhrase = Phrase is null ? null : VaultMnemonic.ToEntropy(Phrase);
+        public SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind) =>
+            IssuedExportSecret = ExportSecret is null ? null
+                : kind == ExportSecretKind.GeneratedCode ? VaultMnemonic.ToEntropy(ExportSecret)
+                : SecretBuffer.FromText(ExportSecret);
         public bool ConfirmReplacement(Form owner, LocalVaultSnapshot snapshot)
         {
             Confirmations++;
@@ -122,6 +130,40 @@ internal static class UiWorkflowTests
         Assert.True(MainForm.ImportVault(owner, f.Controller, dialogs), "Confirmed import cancelled.");
         Assert.Equal(id, f.Controller.ListRecords().Single().RecordId);
         Assert.Equal(1, dialogs.Confirmations);
+        Assert.True(dialogs.IssuedPhrase!.IsClosed, "Imported phrase retained.");
+    }
+
+    private static void PortableCancelSecret()
+    {
+        using var f = new WorkflowTests.Fixture();
+        f.Add();
+        using var code = VaultTransfer.GenerateExportCode();
+        string file = Path.Combine(f.DirectoryPath, "portable.vaultee");
+        f.Controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+        var before = f.Disk();
+        using var owner = new Form();
+        var dialogs = new Dialogs { File = file, ExportSecret = null, Phrase = f.Phrase, Confirm = true };
+        Assert.False(MainForm.ImportVault(owner, f.Controller, dialogs), "Cancelled portable import succeeded.");
+        f.Unchanged(before);
+        Assert.Equal(0, Directory.GetFiles(f.DirectoryPath, "*.before-import-*").Length);
+    }
+
+    private static void PortableConfirmed()
+    {
+        using var f = new WorkflowTests.Fixture();
+        var id = f.Add();
+        using var code = VaultTransfer.GenerateExportCode();
+        string codePhrase = VaultMnemonic.ToPhrase(code.Span);
+        string file = Path.Combine(f.DirectoryPath, "portable.vaultee");
+        f.Controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+        f.Controller.Delete(id);
+        f.Add("replace-me");
+        var dialogs = new Dialogs { File = file, ExportSecret = codePhrase, Phrase = f.Phrase, Confirm = true };
+        using var owner = new Form();
+        Assert.True(MainForm.ImportVault(owner, f.Controller, dialogs), "Confirmed portable import cancelled.");
+        Assert.Equal(id, f.Controller.ListRecords().Single().RecordId);
+        Assert.Equal(1, dialogs.Confirmations);
+        Assert.True(dialogs.IssuedExportSecret!.IsClosed, "Imported export secret retained.");
         Assert.True(dialogs.IssuedPhrase!.IsClosed, "Imported phrase retained.");
     }
 
@@ -669,7 +711,6 @@ internal static class UiWorkflowTests
             {
                 enteredPin = true;
                 TypePin(pin);
-                Controls(pin).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
                 return;
             }
 
@@ -802,38 +843,56 @@ internal static class UiWorkflowTests
                         {
                             TypePin(fields[0], "123456");
                             TypePin(fields[1], "654321");
-                            submit.PerformClick();
                             var error = Controls(dialog).OfType<Label>().Single(label => label.Name == "PinError");
                             Assert.Equal("The two PINs do not match.", error.Text);
                             Assert.True(error.Visible && !fields[1].IsComplete, "Mismatch did not clear confirmation or show the error.");
+                            submit.PerformClick();
+                            Assert.True(error.Visible && !fields[1].IsComplete, "Explicit submit after mismatch behaved unexpectedly.");
+                            var created = fields[0];
+                            Assert.True(created.IsComplete, "Keyboard entry did not produce six digits.");
+                            Assert.True(created.AccessibilityObject.State.HasFlag(AccessibleStates.Protected), "Accessibility field is not marked protected.");
+                            Assert.Equal("Record PIN", created.AccessibilityObject.Name);
+                            Assert.True(string.IsNullOrEmpty(created.AccessibilityObject.Value), "Accessibility exposes the PIN value.");
+                            created.Text = "654321";
+                            _ = SendPinText(created.Handle, 0x000C, 0, "654321"); // WM_SETTEXT
+                            _ = SendPinText(created.Handle, 0x00C2, 0, "654321"); // EM_REPLACESEL
+                            Assert.Equal("", created.Text);
+                            Assert.Equal((nint)0, SendPinMessage(created.Handle, 0x000E, 0, 0)); // WM_GETTEXTLENGTH
+                            Clipboard.SetText("654321");
+                            uint createdSequence = GetClipboardSequenceNumber();
+                            foreach (uint command in new uint[] { 0x0300, 0x0301, 0x0302 }) // Cut, Copy, Paste
+                                SendPinMessage(created.Handle, command, 0, 0);
+                            Assert.Equal(createdSequence, GetClipboardSequenceNumber());
                             TypePin(fields[1], "123456");
+                            Assert.Equal(DialogResult.OK, dialog.DialogResult);
                         }
                         else
                         {
-                            TypePin(fields[0], "9234578x");
-                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Home, 1);
-                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Delete, 1);
-                            TypePin(fields[0], "1");
-                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.End, 1);
-                            SendPinMessage(fields[0].Handle, 0x0100, (nint)Keys.Back, 1);
-                            TypePin(fields[0], "6");
+                            var field = fields[0];
+                            TypePin(field, "92345");
+                            Assert.NotEqual(DialogResult.OK, dialog.DialogResult);
+                            SendPinMessage(field.Handle, 0x0100, (nint)Keys.Home, 1);
+                            SendPinMessage(field.Handle, 0x0100, (nint)Keys.Delete, 1);
+                            TypePin(field, "1");
+                            SendPinMessage(field.Handle, 0x0100, (nint)Keys.End, 1);
+                            Assert.False(field.IsComplete, "Field reported complete with five digits.");
+                            Assert.True(field.AccessibilityObject.State.HasFlag(AccessibleStates.Protected), "Accessibility field is not marked protected.");
+                            Assert.Equal("Record PIN", field.AccessibilityObject.Name);
+                            Assert.True(string.IsNullOrEmpty(field.AccessibilityObject.Value), "Accessibility exposes the PIN value.");
+                            field.Text = "654321";
+                            _ = SendPinText(field.Handle, 0x000C, 0, "654321"); // WM_SETTEXT
+                            _ = SendPinText(field.Handle, 0x00C2, 0, "654321"); // EM_REPLACESEL
+                            Assert.Equal("", field.Text);
+                            Assert.Equal((nint)0, SendPinMessage(field.Handle, 0x000E, 0, 0)); // WM_GETTEXTLENGTH
+                            Clipboard.SetText("654321");
+                            uint sequence = GetClipboardSequenceNumber();
+                            foreach (uint command in new uint[] { 0x0300, 0x0301, 0x0302 }) // Cut, Copy, Paste
+                                SendPinMessage(field.Handle, command, 0, 0);
+                            Assert.Equal(sequence, GetClipboardSequenceNumber());
+                            TypePin(field, "6");
+                            Assert.Equal(DialogResult.OK, dialog.DialogResult);
+                            TypePin(field, "78");
                         }
-                        var field = fields[0];
-                        Assert.True(field.IsComplete, "Keyboard entry did not produce six digits.");
-                        Assert.True(field.AccessibilityObject.State.HasFlag(AccessibleStates.Protected), "Accessibility field is not marked protected.");
-                        Assert.Equal("Record PIN", field.AccessibilityObject.Name);
-                        Assert.True(string.IsNullOrEmpty(field.AccessibilityObject.Value), "Accessibility exposes the PIN value.");
-                        field.Text = "654321";
-                        _ = SendPinText(field.Handle, 0x000C, 0, "654321"); // WM_SETTEXT
-                        _ = SendPinText(field.Handle, 0x00C2, 0, "654321"); // EM_REPLACESEL
-                        Assert.Equal("", field.Text);
-                        Assert.Equal((nint)0, SendPinMessage(field.Handle, 0x000E, 0, 0)); // WM_GETTEXTLENGTH
-                        Clipboard.SetText("654321");
-                        uint sequence = GetClipboardSequenceNumber();
-                        foreach (uint command in new uint[] { 0x0300, 0x0301, 0x0302 }) // Cut, Copy, Paste
-                            SendPinMessage(field.Handle, command, 0, 0);
-                        Assert.Equal(sequence, GetClipboardSequenceNumber());
-                        submit.PerformClick();
                     }
                     catch (Exception ex)
                     {
@@ -862,7 +921,7 @@ internal static class UiWorkflowTests
             var field = Controls(dialog).OfType<SecurePinField>().Single();
             dialog.Shown += (_, _) =>
             {
-                TypePin(field, "123456");
+                TypePin(field, "12345");
                 SessionSecurity.Lock();
             };
             Assert.Equal(DialogResult.Cancel, dialog.ShowDialog());
@@ -874,7 +933,6 @@ internal static class UiWorkflowTests
             accepted.Shown += (_, _) =>
             {
                 TypePin(accepted);
-                Controls(accepted).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
             };
             Assert.Equal(DialogResult.OK, accepted.ShowDialog());
             SessionSecurity.Lock();
@@ -890,7 +948,7 @@ internal static class UiWorkflowTests
             TypePin(field, "123456");
     }
 
-    private static void TypePin(SecurePinField field, string syntheticDigits)
+    internal static void TypePin(SecurePinField field, string syntheticDigits)
     {
         foreach (char digit in syntheticDigits)
             SendPinMessage(field.Handle, 0x0102, digit, 1); // WM_CHAR
@@ -931,7 +989,7 @@ internal static class UiWorkflowTests
             var addNoteItem = ctxItems.Single(i => i.Text == "Add secure note");
             var viewItem = ctxItems.Single(i => i.Text == "View");
             var copySecretItem = ctxItems.Single(i => i.Text == "Copy password / note");
-            string[] selectionDependent = ["View", "Edit", "Delete", "Mark signing key compromised…", "Copy username", "Copy password / note"];
+            string[] selectionDependent = ["View", "Edit", "Delete", "Mark signing key compromised…", "Copy username", "Copy password / note", "Change PIN…"];
 
             // No selection: top Items menu and context menu only enable Add actions.
             list.SelectedItems.Clear();
@@ -952,10 +1010,16 @@ internal static class UiWorkflowTests
             Application.DoEvents();
 
             // Select an item: top Items menu and context menu enable all item actions (and show Unlock).
+            // Change PIN stays disabled until the item is unlocked.
             list.Items[0].Selected = true;
             Application.DoEvents();
             foreach (var menuItem in topItems)
-                Assert.True(menuItem.Enabled, "Top Items action should be enabled when an item is selected: " + menuItem.Text);
+            {
+                if (menuItem.Text == "Change PIN…")
+                    Assert.False(menuItem.Enabled, "Change PIN must stay disabled while the item is locked.");
+                else
+                    Assert.True(menuItem.Enabled, "Top Items action should be enabled when an item is selected: " + menuItem.Text);
+            }
             contextMenu.Show(list, new Point(4, 4));
             Application.DoEvents();
             Assert.True(contextMenu.Visible, "Context menu should open when an item is selected.");
@@ -977,7 +1041,6 @@ internal static class UiWorkflowTests
                     return;
                 promptedPin = true;
                 TypePin(pin);
-                Controls(pin).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
             };
             timer.Start();
             unlockItem.PerformClick();
@@ -986,6 +1049,7 @@ internal static class UiWorkflowTests
             Assert.True(promptedPin, "Unlock should prompt for the item PIN when cache is empty.");
             Assert.False(recordDialogOpened, "Unlock must not open the View/Edit RecordDialog.");
             fixture.Unchanged(before);
+            Assert.True(topItems.Single(i => i.Text == "Change PIN…").Enabled, "Change PIN must enable once the item is unlocked.");
 
             // Subsequent access uses the cached PIN without re-prompting.
             bool reprompted = false;

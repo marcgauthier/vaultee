@@ -5,7 +5,7 @@ using Vaultee.Core.Crypto;
 
 namespace Vaultee.Core.Storage;
 // A signed, framed envelope; private keys and master entropy never enter it.
-public static class VaultTransfer
+public static partial class VaultTransfer
 {
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("VAULTEE-EXPORT-1");
     private const int FrameSize = 65536;

@@ -35,6 +35,9 @@ internal sealed class SecurePinField : Control
     internal bool IsComplete => _length == RecordPin.Length;
     internal bool Matches(SecurePinField other) => CryptographicOperations.FixedTimeEquals(Digits, other.Digits);
 
+    // Fired on the UI thread whenever typing completes all six digits.
+    internal event EventHandler? Completed;
+
     internal SecretBuffer TakePin()
     {
         RecordPin.ValidatePin(Digits);
@@ -115,6 +118,8 @@ internal sealed class SecurePinField : Control
         bytes[_caret] = (byte)e.KeyChar;
         _length++;
         MoveCaret(_caret + 1, false);
+        if (_length == RecordPin.Length)
+            Completed?.Invoke(this, EventArgs.Empty);
     }
 
     private void Remove(int start, int end)

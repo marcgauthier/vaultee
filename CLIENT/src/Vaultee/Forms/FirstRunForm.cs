@@ -92,7 +92,8 @@ public sealed class FirstRunForm : Form
                 if (tpm.Checked)
                 {
                     if (controller.Settings.RecoveryThumbprint is null &&
-                        Confirm("Without a recovery card, losing the TPM key or vault PIN can make your vault and exports unreadable. Continue?",
+                        Confirm("Without a recovery card, losing the TPM key or vault PIN can make your vault and its TPM-bound exports unreadable. " +
+                            "A portable export (export code or password) can still move the vault to another computer, but handle that file as a full secret copy. Continue?",
                             "TPM recovery", MessageBoxButtons.YesNo) != DialogResult.Yes)
                         return;
                     using var dialog = new PinDialog(PinDialogMode.Create, "your TPM vault", vaultPin: true);
