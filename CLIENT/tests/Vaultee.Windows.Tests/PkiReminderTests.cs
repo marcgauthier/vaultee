@@ -140,24 +140,31 @@ internal static class PkiReminderTests
     private static void ExpiredLoginWarning()
     {
         UiWorkflowTests.Interactive();
-        using var fixture = new WorkflowTests.Fixture();
-        using var key = RSA.Create(2048);
-        using var expired = Issue(key, DateTimeOffset.UtcNow.AddDays(-1));
-        fixture.Certificates.Add(new(expired));
-        Enroll(fixture, Card(fixture.Enc, expired));
-        using var controller = new AppController(fixture.DirectoryPath, fixture.Protector,
-            () => new X509Certificate2Collection(fixture.Certificates.Select(c => new X509Certificate2(c)).ToArray()),
-            requireHardware: true);
-        SessionSecurity.Lock();
-        string message = "";
-        using var form = new MainForm(controller) { PkiExpiryWarningHandler = (_, text, _) => message = text };
-        form.Show();
-        Application.DoEvents();
-        form.RestoreFromTray();
-        ((Button)form.UnlockWindow.AcceptButton!).PerformClick();
-        Assert.True(SessionSecurity.IsLocked, "An expired signing certificate opened the vault.");
-        Assert.Contains(message, "Signing certificate expired on");
-        Assert.Contains(message, "restore an existing encrypted export");
+        try
+        {
+            using var fixture = new WorkflowTests.Fixture();
+            using var key = RSA.Create(2048);
+            using var expired = Issue(key, DateTimeOffset.UtcNow.AddDays(-1));
+            fixture.Certificates.Add(new(expired));
+            Enroll(fixture, Card(fixture.Enc, expired));
+            using var controller = new AppController(fixture.DirectoryPath, fixture.Protector,
+                () => new X509Certificate2Collection(fixture.Certificates.Select(c => new X509Certificate2(c)).ToArray()),
+                requireHardware: true);
+            SessionSecurity.Lock();
+            string message = "";
+            using var form = new MainForm(controller) { PkiExpiryWarningHandler = (_, text, _) => message = text };
+            form.Show();
+            Application.DoEvents();
+            form.RestoreFromTray();
+            ((Button)form.UnlockWindow.AcceptButton!).PerformClick();
+            Assert.True(SessionSecurity.IsLocked, "An expired signing certificate opened the vault.");
+            Assert.Contains(message, "Signing certificate expired on");
+            Assert.Contains(message, "restore an existing encrypted export");
+        }
+        finally
+        {
+            SessionSecurity.Unlock(() => { });
+        }
     }
 
     private static void Enroll(WorkflowTests.Fixture fixture, VaultHardwareBinding binding) =>

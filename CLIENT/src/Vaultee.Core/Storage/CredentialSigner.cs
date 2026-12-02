@@ -20,6 +20,11 @@ public sealed class RecordSignatureException : Exception
 // to. Built from the identity (current plus retired keys).
 public sealed record TrustedRecordSigner(string KeyId, byte[] Spki);
 
+// One enrolled PQ verify key: the key id plus the raw FIPS 204
+// public key it must hash to. Built from the identity (current
+// plus retired PQ keys).
+public sealed record TrustedPqSigner(string KeyId, byte[] PublicKey);
+
 public static class CredentialSigner
 {
     public static void Sign(CredentialFile file, RSA privateKey)
@@ -61,10 +66,119 @@ public static class CredentialSigner
         };
     }
 
-    public static void Verify(CredentialFile file, IReadOnlyList<TrustedRecordSigner> signers)
+    public static void SignDual(CredentialFile file, RSA rsaKey, MLDsa? pqKey)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(rsaKey);
+        if (pqKey is not null && !pqKey.Algorithm.Equals(MLDsaAlgorithm.MLDsa65))
+        {
+            throw new RecordSignatureException("Unsupported PQ signing key.");
+        }
+        Sign(file, rsaKey);
+        if (pqKey is null)
+        {
+            file.PqSignature = null;
+            return;
+        }
+        byte[] signable = CredentialStore.SignableJson(file);
+        try
+        {
+            byte[] sig = PqSignatures.Sign(pqKey, signable, PqSignatures.RecordContext);
+            file.PqSignature = new CredentialSignature
+            {
+                KeyId = PqSignatures.SigningKeyIdForMLDsa(pqKey),
+                Algorithm = PqSignatures.AlgorithmMLDsa65,
+                Sig = Convert.ToBase64String(sig),
+            };
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(signable);
+        }
+    }
+
+    public static void Verify(
+        CredentialFile file,
+        IReadOnlyList<TrustedRecordSigner> signers,
+        IReadOnlyList<TrustedPqSigner> pqSigners,
+        bool requirePq)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(signers);
+        ArgumentNullException.ThrowIfNull(pqSigners);
+        VerifyRsa(file, signers);
+        if (file.PqSignature is null)
+        {
+            if (requirePq)
+            {
+                throw new RecordSignatureException("Record carries no PQ signature.");
+            }
+            return;
+        }
+        CredentialSignature pq = file.PqSignature;
+        if (!pq.Algorithm.Equals(PqSignatures.AlgorithmMLDsa65, StringComparison.Ordinal))
+        {
+            throw new RecordSignatureException("Unsupported PQ signature algorithm.");
+        }
+        TrustedPqSigner? trusted = null;
+        foreach (TrustedPqSigner candidate in pqSigners)
+        {
+            if (candidate.KeyId.Equals(pq.KeyId, StringComparison.Ordinal))
+            {
+                trusted = candidate;
+                break;
+            }
+        }
+        if (trusted is null)
+        {
+            throw new RecordSignatureException("Unknown PQ signing key.");
+        }
+        if (!Convert.ToHexString(SHA256.HashData(trusted.PublicKey)).ToLowerInvariant()
+            .Equals(trusted.KeyId, StringComparison.Ordinal))
+        {
+            throw new RecordSignatureException("Mismatched PQ key id.");
+        }
+        byte[] raw;
+        try
+        {
+            raw = Convert.FromBase64String(pq.Sig);
+        }
+        catch (FormatException)
+        {
+            throw new RecordSignatureException("Bad PQ signature encoding.");
+        }
+        if (raw.Length != PqSignatures.SignatureSizeInBytes)
+        {
+            throw new RecordSignatureException("Bad PQ signature length.");
+        }
+        MLDsa key;
+        try
+        {
+            key = PqSignatures.ImportPublicKey(trusted.PublicKey);
+        }
+        catch (VaultVerifyException ex)
+        {
+            throw new RecordSignatureException(ex.Message);
+        }
+        using var _ = key;
+        byte[] signable = CredentialStore.SignableJson(file);
+        bool ok;
+        try
+        {
+            ok = PqSignatures.Verify(key, signable, raw, PqSignatures.RecordContext);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(signable);
+        }
+        if (!ok)
+        {
+            throw new RecordSignatureException("PQ signature verification failed.");
+        }
+    }
+
+    private static void VerifyRsa(CredentialFile file, IReadOnlyList<TrustedRecordSigner> signers)
+    {
         CredentialSignature sig = file.Signature ?? throw new RecordSignatureException("Record carries no signature.");
         if (!sig.Algorithm.Equals(CredentialSignature.AlgorithmRsaPssSha256, StringComparison.Ordinal))
         {

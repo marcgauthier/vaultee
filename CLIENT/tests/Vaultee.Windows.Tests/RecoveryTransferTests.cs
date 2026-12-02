@@ -6,6 +6,7 @@ using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Storage;
 using Vaultee.Core.Tests;
+using Vaultee.Forms;
 
 namespace Vaultee.Windows.Tests;
 internal static class RecoveryTransferTests
@@ -21,6 +22,157 @@ internal static class RecoveryTransferTests
         TestRunner.Add("recovery-transfer/tpm-portable-password-roundtrip", TpmPortablePasswordRoundtrip);
         TestRunner.Add("recovery-transfer/tpm-portable-requires-unwrap-key", TpmPortableRequiresUnwrapKey);
         TestRunner.Add("recovery-transfer/tpm-portable-opens-on-source", TpmPortableOpensOnSource);
+        TestRunner.Add("recovery-transfer/fresh-hardware-import-standard-empty", FreshHardwareImportStandardEmpty);
+        TestRunner.Add("recovery-transfer/fresh-hardware-import-wrong-phrase-fails-closed", FreshHardwareImportWrongPhrase);
+        TestRunner.Add("recovery-transfer/fresh-hardware-import-portable-reseals", FreshHardwareImportPortable);
+        TestRunner.Add("recovery-transfer/fresh-hardware-import-dialog-flow", FreshHardwareImportDialogFlow);
+        TestRunner.Add("recovery-transfer/pq-export-selects-version", PqExportSelectsVersion);
+        TestRunner.Add("recovery-transfer/pq-import-ceremony-flow", PqImportCeremonyFlow);
+        TestRunner.Add("recovery-transfer/pq-import-ceremony-decline-aborts", PqImportCeremonyDecline);
+        TestRunner.Add("recovery-transfer/pq-first-save-adopts-local-key", PqFirstSaveAdoptsLocalKey);
+        TestRunner.Add("recovery-transfer/pq-portable-v4-flow", PqPortableV4Flow);
+        TestRunner.Add("recovery-transfer/pq-import-unsupported-aborts-before-ceremony", PqImportUnsupportedAborts);
+    }
+
+    private static void PqImportUnsupportedAborts()
+    {
+        RequirePqSupported();
+        using var source = new WorkflowTests.Fixture();
+        source.Add();
+        var file = source.Export();
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = file, Phrase = source.Phrase, Confirm = true };
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            Assert.Throws<InvalidOperationException>(() => MainForm.ImportVault(owner, destination.Controller, dialogs));
+            Assert.True(dialogs.SeenPqFingerprint is null, "Ceremony shown on unsupported platform.");
+            Assert.False(destination.Controller.Store.Exists, "Aborted import wrote a vault.");
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void RequirePqSupported()
+    {
+        if (!PqSignatures.IsSupported)
+            throw new TestSkippedException("ML-DSA is not supported on this platform.");
+    }
+
+    private static void PqExportSelectsVersion()
+    {
+        RequirePqSupported();
+        using var pq = new WorkflowTests.Fixture();
+        pq.Add();
+        Assert.Equal(new ExportPeek(3, null), VaultTransfer.PeekExport(pq.Export()));
+        using var code = VaultTransfer.GenerateExportCode();
+        string portable = Path.Combine(pq.DirectoryPath, "pq.vaultee");
+        pq.Controller.ExportPortable(portable, code, ExportSecretKind.GeneratedCode);
+        Assert.Equal(new ExportPeek(4, ExportSecretKind.GeneratedCode), VaultTransfer.PeekExport(portable));
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            using var rsa = new WorkflowTests.Fixture();
+            rsa.Add();
+            Assert.Equal(new ExportPeek(1, null), VaultTransfer.PeekExport(rsa.Export()));
+            using var code2 = VaultTransfer.GenerateExportCode();
+            string portable2 = Path.Combine(rsa.DirectoryPath, "rsa.vaultee");
+            rsa.Controller.ExportPortable(portable2, code2, ExportSecretKind.GeneratedCode);
+            Assert.Equal(new ExportPeek(2, ExportSecretKind.GeneratedCode), VaultTransfer.PeekExport(portable2));
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void PqImportCeremonyFlow()
+    {
+        RequirePqSupported();
+        using var source = new WorkflowTests.Fixture();
+        var id = source.Add();
+        var file = source.Export();
+        string sourcePq = source.Controller.Store.Load().Identity.PqSigningKeyId!;
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = file, Phrase = source.Phrase, Confirm = true };
+        Assert.True(MainForm.ImportVault(owner, destination.Controller, dialogs), "PQ import reported cancellation.");
+        Assert.Equal(sourcePq, dialogs.SeenPqFingerprint);
+        Assert.Equal(sourcePq, destination.Controller.Store.Load().Identity.PqSigningKeyId);
+        Assert.Equal("synthetic-password", destination.Password(id));
+    }
+
+    private static void PqImportCeremonyDecline()
+    {
+        RequirePqSupported();
+        using var source = new WorkflowTests.Fixture();
+        source.Add();
+        var file = source.Export();
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = file, Phrase = source.Phrase, Confirm = true, ConfirmPq = false };
+        Assert.False(MainForm.ImportVault(owner, destination.Controller, dialogs), "Declined PQ ceremony imported.");
+        Assert.False(destination.Controller.Store.Exists, "Declined import wrote a vault.");
+    }
+
+    private static void PqFirstSaveAdoptsLocalKey()
+    {
+        RequirePqSupported();
+        using var source = new WorkflowTests.Fixture();
+        var id = source.Add();
+        var file = source.Export();
+        string sourcePq = source.Controller.Store.Load().Identity.PqSigningKeyId!;
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = file, Phrase = source.Phrase, Confirm = true };
+        Assert.True(MainForm.ImportVault(owner, destination.Controller, dialogs), "PQ import reported cancellation.");
+        var added = destination.Add("second");
+        var identity = destination.Controller.Store.Load().Identity;
+        Assert.NotEqual(sourcePq, identity.PqSigningKeyId);
+        Assert.True(identity.RetiredPqSigningKeys.Exists(k => k.KeyId == sourcePq), "Source PQ key not retired.");
+        Assert.Equal("synthetic-password", destination.Password(added));
+        Assert.Equal("synthetic-password", destination.Password(id));
+    }
+
+    private static void PqPortableV4Flow()
+    {
+        RequirePqSupported();
+        using var source = new WorkflowTests.Fixture();
+        var id = source.Add();
+        using var code = VaultTransfer.GenerateExportCode();
+        string codePhrase = VaultMnemonic.ToPhrase(code.Span);
+        string file = Path.Combine(source.DirectoryPath, "portable.vaultee");
+        source.Controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+        string sourcePq = source.Controller.Store.Load().Identity.PqSigningKeyId!;
+        using var destination = new WorkflowTests.Fixture(false);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = file, Phrase = source.Phrase, ExportSecret = codePhrase, Confirm = true };
+        Assert.True(MainForm.ImportVault(owner, destination.Controller, dialogs), "PQ portable import reported cancellation.");
+        Assert.Equal(sourcePq, dialogs.SeenPqFingerprint);
+        var identity = destination.Controller.Store.Load().Identity;
+        Assert.NotEqual(sourcePq, identity.PqSigningKeyId);
+        Assert.True(identity.RetiredPqSigningKeys.Exists(k => k.KeyId == sourcePq), "Source PQ key not retired.");
+        Assert.Equal("synthetic-password", destination.Password(id));
     }
 
     private static void AssertNote(WorkflowTests.Fixture f, string id)
@@ -32,7 +184,9 @@ internal static class RecoveryTransferTests
         Assert.Equal("synthetic note content", record.NotesString());
     }
 
-    private static void LostCardReplacement()
+    private static void LostCardReplacement() => WorkflowTests.WithoutPqSupport(LostCardReplacementRsaOnly);
+
+    private static void LostCardReplacementRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var recovery = source.Certificate("existing-recovery");
@@ -75,7 +229,9 @@ internal static class RecoveryTransferTests
         AssertNote(destination, note);
     }
 
-    private static void NotesAndPins()
+    private static void NotesAndPins() => WorkflowTests.WithoutPqSupport(NotesAndPinsRsaOnly);
+
+    private static void NotesAndPinsRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var password = source.Add();
@@ -121,7 +277,9 @@ internal static class RecoveryTransferTests
     // protector and only public source certificates, never a source private key.
     // Part 1 proves an export without a recovery recipient is unusable there;
     // part 2 proves an export with a recovery card fully recovers there.
-    private static void TpmExportToDifferentComputer()
+    private static void TpmExportToDifferentComputer() => WorkflowTests.WithoutPqSupport(TpmExportToDifferentComputerRsaOnly);
+
+    private static void TpmExportToDifferentComputerRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var strandedId = source.Add();
@@ -163,7 +321,9 @@ internal static class RecoveryTransferTests
     // Portable export through the controller: the source RSA stands in for
     // the non-exportable TPM key, and the destination fixture holds no
     // source private key, exactly as on a different computer.
-    private static void TpmPortableCodeRoundtrip()
+    private static void TpmPortableCodeRoundtrip() => WorkflowTests.WithoutPqSupport(TpmPortableCodeRoundtripRsaOnly);
+
+    private static void TpmPortableCodeRoundtripRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var password = source.Add();
@@ -195,7 +355,9 @@ internal static class RecoveryTransferTests
         Assert.Equal(password, destination.Controller.ReadImport(destination.Export()).Records.Single(r => r.RecordId == password).RecordId);
     }
 
-    private static void TpmPortablePasswordRoundtrip()
+    private static void TpmPortablePasswordRoundtrip() => WorkflowTests.WithoutPqSupport(TpmPortablePasswordRoundtripRsaOnly);
+
+    private static void TpmPortablePasswordRoundtripRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var id = source.Add();
@@ -234,7 +396,9 @@ internal static class RecoveryTransferTests
         f.Unchanged(before);
     }
 
-    private static void TpmPortableOpensOnSource()
+    private static void TpmPortableOpensOnSource() => WorkflowTests.WithoutPqSupport(TpmPortableOpensOnSourceRsaOnly);
+
+    private static void TpmPortableOpensOnSourceRsaOnly()
     {
         using var source = new WorkflowTests.Fixture();
         var id = source.Add();
@@ -308,5 +472,118 @@ internal static class RecoveryTransferTests
         f.Controller.EnrollSelectedSigner();
         f.Add("revoked-signing-key");
         f.Export("revoked-signer.vaultee");
+    }
+
+    private sealed class FreshDialogs : IVaultImportDialogs
+    {
+        internal string? File;
+        internal string? Phrase;
+        internal string? ExportSecret;
+        internal bool Confirm;
+        internal bool ConfirmPq = true;
+        internal int Confirmations;
+        internal bool? SeenExistingVault;
+        internal string? SeenPqFingerprint;
+        public string? SelectFile(Form owner) => File;
+        public X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner) =>
+            selectedSigner is null ? null : new(selectedSigner);
+        public SecretBuffer? ReadPhrase(Form owner) => Phrase is null ? null : VaultMnemonic.ToEntropy(Phrase);
+        public SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind) =>
+            ExportSecret is null ? null
+                : kind == ExportSecretKind.GeneratedCode ? VaultMnemonic.ToEntropy(ExportSecret)
+                : SecretBuffer.FromText(ExportSecret);
+        public bool ConfirmPqFingerprint(Form owner, string fingerprintHex)
+        {
+            SeenPqFingerprint = fingerprintHex;
+            return ConfirmPq;
+        }
+        public bool ConfirmReplacement(Form owner, LocalVaultSnapshot snapshot, bool existingVault = true)
+        {
+            Confirmations++;
+            SeenExistingVault = existingVault;
+            return Confirm;
+        }
+    }
+
+    private static void FreshHardwareImportStandardEmpty() => WorkflowTests.WithoutPqSupport(FreshHardwareImportStandardEmptyRsaOnly);
+
+    private static void FreshHardwareImportStandardEmptyRsaOnly()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var archive = source.Export();
+        using var destination = new WorkflowTests.Fixture(false, requireHardware: true);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        var hardware = new VaultHardwareBinding(VaultHardwareBinding.Card, source.Enc.Thumbprint, source.Sign.Thumbprint, null, null);
+        using var master = VaultMnemonic.ToEntropy(source.Phrase);
+        var candidate = destination.Controller.ReadImport(archive, source.Sign);
+        destination.Controller.ImportFresh(candidate, master, hardware);
+        Assert.Equal(hardware, destination.Controller.ReadHardwareBinding());
+        var stored = destination.Controller.Store.Load();
+        Assert.Equal(2, stored.Version);
+        Assert.Equal(0, stored.Records.Count);
+        Assert.Equal(source.Phrase, destination.Controller.RecoveryPhrase());
+        Assert.Equal(0, Directory.GetFiles(destination.DirectoryPath, "*.before-import-*").Length);
+    }
+
+    private static void FreshHardwareImportWrongPhrase() => WorkflowTests.WithoutPqSupport(FreshHardwareImportWrongPhraseRsaOnly);
+
+    private static void FreshHardwareImportWrongPhraseRsaOnly()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var archive = source.Export();
+        using var destination = new WorkflowTests.Fixture(false, requireHardware: true);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        var hardware = new VaultHardwareBinding(VaultHardwareBinding.Card, source.Enc.Thumbprint, source.Sign.Thumbprint, null, null);
+        var candidate = destination.Controller.ReadImport(archive, source.Sign);
+        using var wrong = VaultMnemonic.ToEntropy(VaultMnemonic.ToPhrase(new byte[16]));
+        Assert.Throws<CryptographicException>(() => destination.Controller.ImportFresh(candidate, wrong, hardware));
+        Assert.False(destination.Controller.Store.Exists, "Rejected import wrote a vault.");
+    }
+
+    private static void FreshHardwareImportPortable() => WorkflowTests.WithoutPqSupport(FreshHardwareImportPortableRsaOnly);
+
+    private static void FreshHardwareImportPortableRsaOnly()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var password = source.Add();
+        using var code = VaultTransfer.GenerateExportCode();
+        string file = Path.Combine(source.DirectoryPath, "portable.vaultee");
+        source.Controller.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+        using var destination = new WorkflowTests.Fixture(false, requireHardware: true);
+        destination.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        var hardware = new VaultHardwareBinding(VaultHardwareBinding.Card, destination.Enc.Thumbprint, destination.Sign.Thumbprint, null, null);
+        using var signerPublic = CertificateSelector.LoadPublicCertificate(source.Sign.RawData);
+        using var archive = destination.Controller.ReadPortableImport(file, signerPublic, code);
+        using var master = VaultMnemonic.ToEntropy(source.Phrase);
+        destination.Controller.ImportFreshPortable(archive, master, hardware);
+        Assert.Equal(hardware, destination.Controller.ReadHardwareBinding());
+        var stored = destination.Controller.Store.Load();
+        Assert.Equal(2, stored.Version);
+        Assert.Equal(CertificateSelector.KeyIdForCertificate(destination.Enc),
+            stored.Records.Single(r => r.RecordId == password).Sealed.KeyId);
+        Assert.Equal(CertificateSelector.SigningKeyIdForCertificate(destination.Sign), stored.Identity.SigningKeyId);
+        Assert.Equal(source.Phrase, destination.Controller.RecoveryPhrase());
+    }
+
+    private static void FreshHardwareImportDialogFlow()
+    {
+        using var source = new WorkflowTests.Fixture();
+        var archive = source.Export();
+        using var destination = new WorkflowTests.Fixture(false, requireHardware: true);
+        destination.Certificates.Add(new X509Certificate2(source.Enc));
+        destination.Certificates.Add(new X509Certificate2(source.Sign));
+        destination.Select(source.Enc, source.Sign);
+        var hardware = new VaultHardwareBinding(VaultHardwareBinding.Card, source.Enc.Thumbprint, source.Sign.Thumbprint, null, null);
+        using var owner = new Form();
+        var dialogs = new FreshDialogs { File = archive, Phrase = source.Phrase, Confirm = true };
+        Assert.True(MainForm.ImportVaultFresh(owner, destination.Controller, hardware, dialogs), "Fresh import reported cancellation.");
+        Assert.Equal(1, dialogs.Confirmations);
+        Assert.Equal(false, dialogs.SeenExistingVault);
+        Assert.Equal(hardware, destination.Controller.ReadHardwareBinding());
+        Assert.Equal(source.Phrase, destination.Controller.RecoveryPhrase());
     }
 }

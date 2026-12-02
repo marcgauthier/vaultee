@@ -26,8 +26,8 @@ public sealed class SettingsForm : Form
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 235));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.RowCount = 9;
-        for (int row = 0; row < 9; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowCount = 10;
+        for (int row = 0; row < 10; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(grid);
         FormAppearance.Heading(this, "Certificates & preferences", "Choose your vault certificates and how Vaultee locks.");
         var certificates = controller.AvailableCertificates();
@@ -77,6 +77,26 @@ public sealed class SettingsForm : Form
             enc.Enabled = sign.Enabled = recovery.Enabled = false;
             enc.AccessibleDescription = sign.AccessibleDescription = recovery.AccessibleDescription = "Assigned during hardware enrollment.";
         }
+        string pqFingerprint;
+        try
+        {
+            pqFingerprint = controller.Store.Exists
+                ? controller.Store.Load().Identity.PqSigningKeyId ?? "Not enrolled"
+                : "No vault yet";
+        }
+        catch (Exception)
+        {
+            pqFingerprint = "Unavailable";
+        }
+        var pqBox = new TextBox
+        {
+            AccessibleName = "Post-quantum key fingerprint",
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            Text = pqFingerprint
+        };
+        grid.Controls.Add(new Label { Text = "Post-quantum key", AutoSize = true });
+        grid.Controls.Add(pqBox);
         var ttl = new NumericUpDown
         {
             Name = "PinCacheMinutes",
@@ -115,7 +135,7 @@ public sealed class SettingsForm : Form
             Checked = controller.Settings.LaunchAtLogin,
             AutoSize = true
         };
-        grid.Controls.Add(launch, 0, 7);
+        grid.Controls.Add(launch, 0, 8);
         grid.SetColumnSpan(launch, 2);
         var save = new Button
         {
@@ -125,7 +145,7 @@ public sealed class SettingsForm : Form
         var actions = FormAppearance.Actions();
         actions.Controls.Add(new Button { Text = "Cancel", DialogResult = DialogResult.Cancel });
         actions.Controls.Add(save);
-        grid.Controls.Add(actions, 0, 8);
+        grid.Controls.Add(actions, 0, 9);
         grid.SetColumnSpan(actions, 2);
         void NotifyError(string message)
         {

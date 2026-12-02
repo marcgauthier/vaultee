@@ -23,13 +23,27 @@ public sealed class MainForm : Form
         Dock = DockStyle.Fill,
         View = View.Details,
         FullRowSelect = true,
-        MultiSelect = false,
+        MultiSelect = true,
         ShowItemToolTips = true
     };
+    private readonly TreeView groups = new()
+    {
+        Dock = DockStyle.Fill,
+        HideSelection = false,
+        ShowLines = false,
+    };
+    private readonly ToolStripMenuItem menuMoveGroup = new("Move to group");
+    private readonly ToolStripMenuItem menuRemoveFromGroup = new("Remove from this group");
+    private readonly ToolStripMenuItem ctxMoveGroup = new("Move to group");
+    private readonly ToolStripMenuItem ctxRemoveFromGroup = new("Remove from this group");
+    private enum GroupScope { All, Ungrouped, Tag }
+    private sealed record GroupKey(GroupScope Scope, string Tag);
+    private GroupKey groupScope = new(GroupScope.All, "");
+    private bool refreshingGroups;
     private readonly TextBox search = new()
     {
         Dock = DockStyle.Top,
-        PlaceholderText = "Search names, URLs and usernames"
+        PlaceholderText = "Search by name, website, username or group"
     };
     private readonly Label status = new()
     {
@@ -97,6 +111,15 @@ public sealed class MainForm : Form
         list.BorderStyle = BorderStyle.None;
         list.HideSelection = false;
         FormAppearance.StyleList(list);
+        groups.AccessibleName = "Groups";
+        FormAppearance.StyleTree(groups);
+        groups.AfterSelect += (_, e) =>
+        {
+            if (refreshingGroups || e.Node?.Tag is not GroupKey scope)
+                return;
+            groupScope = scope;
+            Run(RefreshRecords);
+        };
         controller.PinPrompt = name =>
         {
             using var dlg = new PinDialog(PinDialogMode.Access, name);
@@ -223,10 +246,13 @@ public sealed class MainForm : Form
         void EditAction() => Edit(RecordMode.Edit, false);
         void DeleteAction()
         {
-            var id = Selected();
-            if (Confirm("Delete the selected item?", "Delete", MessageBoxButtons.YesNo) == DialogResult.Yes)
+            var ids = SelectedIds();
+            if (ids.Count == 0)
+                throw new InvalidOperationException("Select an item.");
+            string prompt = ids.Count == 1 ? "Delete the selected item?" : $"Delete the {ids.Count} selected items?";
+            if (Confirm(prompt, "Delete", MessageBoxButtons.YesNo) == DialogResult.Yes)
             {
-                controller.Delete(id);
+                controller.DeleteRecords(ids);
                 clipboard.ClearOwned();
                 RefreshRecords();
             }
@@ -299,17 +325,25 @@ public sealed class MainForm : Form
         var menuCopyUser = (ToolStripMenuItem)items.DropDownItems.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
         var menuCopySecret = (ToolStripMenuItem)items.DropDownItems.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
         var menuChangePin = (ToolStripMenuItem)items.DropDownItems.Add("Change PIN…", null, (_, _) => Run(ChangePinAction));
+        items.DropDownItems.Add(new ToolStripSeparator());
+        items.DropDownItems.Add(menuMoveGroup);
+        items.DropDownItems.Add(menuRemoveFromGroup);
+        menuRemoveFromGroup.Click += (_, _) => Run(RemoveSelectedFromGroup);
         ToolStripMenuItem[] topAddItems = [menuAddPassword, menuAddNote];
-        ToolStripMenuItem[] topSelectionOnlyItems = [menuView, menuEdit, menuDelete, menuRevoke, menuCopyUser, menuCopySecret];
+        ToolStripMenuItem[] topSelectionOnlyItems = [menuView, menuEdit, menuRevoke, menuCopyUser, menuCopySecret];
         updateItemMenuState = () =>
         {
             UpdateFileLockMenu();
             bool unlocked = !SessionSecurity.IsLocked;
             bool hasSelection = unlocked && list.SelectedItems.Count == 1;
+            bool hasAnySelection = unlocked && list.SelectedItems.Count != 0;
             foreach (var addItem in topAddItems)
                 addItem.Enabled = unlocked;
             foreach (var menuItem in topSelectionOnlyItems)
                 menuItem.Enabled = hasSelection;
+            menuDelete.Enabled = hasAnySelection;
+            menuMoveGroup.Enabled = hasAnySelection;
+            menuRemoveFromGroup.Enabled = hasAnySelection && groupScope.Scope == GroupScope.Tag;
             menuChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
         };
         items.DropDownOpening += (_, _) => updateItemMenuState();
@@ -337,7 +371,11 @@ public sealed class MainForm : Form
         var ctxCopyUser = (ToolStripMenuItem)listMenu.Items.Add("Copy username", null, (_, _) => Run(CopyUsernameAction));
         var ctxCopySecret = (ToolStripMenuItem)listMenu.Items.Add("Copy password / note", null, (_, _) => Run(CopySecretAction));
         var ctxChangePin = (ToolStripMenuItem)listMenu.Items.Add("Change PIN…", null, (_, _) => Run(ChangePinAction));
-        ToolStripMenuItem[] selectionOnlyItems = [ctxView, ctxEdit, ctxDelete, ctxRevoke, ctxCopyUser, ctxCopySecret];
+        listMenu.Items.Add(new ToolStripSeparator());
+        listMenu.Items.Add(ctxMoveGroup);
+        listMenu.Items.Add(ctxRemoveFromGroup);
+        ctxRemoveFromGroup.Click += (_, _) => Run(RemoveSelectedFromGroup);
+        ToolStripMenuItem[] selectionOnlyItems = [ctxView, ctxEdit, ctxRevoke, ctxCopyUser, ctxCopySecret];
         FormAppearance.StyleMenu(listMenu);
         listMenu.Opening += (_, e) =>
         {
@@ -348,22 +386,55 @@ public sealed class MainForm : Form
             }
             e.Cancel = false;
             bool hasSelection = list.SelectedItems.Count == 1;
+            bool hasAnySelection = list.SelectedItems.Count != 0;
             ctxUnlock.Available = hasSelection;
             ctxUnlock.Enabled = hasSelection;
             foreach (var menuItem in selectionOnlyItems)
                 menuItem.Enabled = hasSelection;
+            ctxDelete.Enabled = hasAnySelection;
+            ctxMoveGroup.Enabled = hasAnySelection;
+            ctxRemoveFromGroup.Enabled = hasAnySelection && groupScope.Scope == GroupScope.Tag;
             ctxChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
         };
         list.MouseDown += (_, e) =>
         {
             if (e.Button != MouseButtons.Right) return;
             var hit = list.HitTest(e.Location);
-            if (hit.Item is not null)
-                hit.Item.Selected = true;
-            else
+            if (hit.Item is null)
                 list.SelectedItems.Clear();
+            else if (!hit.Item.Selected)
+            {
+                list.SelectedItems.Clear();
+                hit.Item.Selected = true;
+            }
         };
         list.ContextMenuStrip = listMenu;
+        var groupMenu = new ContextMenuStrip();
+        var grpNew = (ToolStripMenuItem)groupMenu.Items.Add("New group…", null, (_, _) => Run(NewGroupAction));
+        var grpRename = (ToolStripMenuItem)groupMenu.Items.Add("Rename…", null, (_, _) => Run(RenameGroupAction));
+        var grpDelete = (ToolStripMenuItem)groupMenu.Items.Add("Delete…", null, (_, _) => Run(DeleteGroupAction));
+        FormAppearance.StyleMenu(groupMenu);
+        groupMenu.Opening += (_, e) =>
+        {
+            if (SessionSecurity.IsLocked)
+            {
+                e.Cancel = true;
+                return;
+            }
+            e.Cancel = false;
+            bool isTag = groupScope.Scope == GroupScope.Tag;
+            grpNew.Enabled = list.SelectedItems.Count != 0;
+            grpRename.Enabled = isTag;
+            grpDelete.Enabled = isTag;
+        };
+        groups.MouseDown += (_, e) =>
+        {
+            if (e.Button != MouseButtons.Right) return;
+            var hit = groups.HitTest(e.Location);
+            if (hit.Node is not null)
+                groups.SelectedNode = hit.Node;
+        };
+        groups.ContextMenuStrip = groupMenu;
         list.Columns.Add("Name", 220);
         list.Columns.Add("URL", 220);
         list.Columns.Add("Username", 160);
@@ -377,8 +448,20 @@ public sealed class MainForm : Form
             updateItemMenuState();
         };
         search.TextChanged += (_, _) => Run(RefreshRecords);
-        list.DoubleClick += (_, _) => Run(() => Edit(RecordMode.View, false));
-        Controls.Add(list);
+        list.DoubleClick += (_, _) => Run(() =>
+        {
+            if (list.SelectedItems.Count == 1)
+                Edit(RecordMode.View, false);
+        });
+        // Minimum sizes and the distance are applied on first show:
+        // the constructor-time default width cannot satisfy them.
+        var split = new SplitContainer
+        {
+            Dock = DockStyle.Fill,
+        };
+        split.Panel1.Controls.Add(groups);
+        split.Panel2.Controls.Add(list);
+        Controls.Add(split);
         var searchArea = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2,
             AutoSize = true, Padding = new Padding(8, 12, 8, 14) };
         searchArea.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -394,7 +477,7 @@ public sealed class MainForm : Form
         quickActions.Controls.Add(addNote);
         searchArea.Controls.Add(quickActions, 1, 0);
         search.MinimumSize = new Size(0, 32);
-        search.PlaceholderText = "Search your vault by name, website or username";
+        search.PlaceholderText = "Search by name, website, username or group";
         searchArea.Controls.Add(search, 0, 1);
         searchArea.SetColumnSpan(search, 2);
         Controls.Add(searchArea);
@@ -411,6 +494,10 @@ public sealed class MainForm : Form
         pkiReminderTimer.Tick += (_, _) => CheckPkiCertificateReminders();
         Shown += (_, _) =>
         {
+            split.Panel1MinSize = 120;
+            split.Panel2MinSize = 300;
+            split.SplitterDistance = Math.Max(split.Panel1MinSize,
+                Math.Min(190, split.Width - split.Panel2MinSize - split.SplitterWidth));
             CheckPkiCertificateReminders();
             pkiReminderTimer.Start();
             if (SessionSecurity.IsLocked)
@@ -443,6 +530,7 @@ public sealed class MainForm : Form
     {
         if (IsDisposed || Disposing) return;
         list.ContextMenuStrip?.Close();
+        groups.ContextMenuStrip?.Close();
         unlockForm.HideToTray();
         Hide();
         ShowInTaskbar = false;
@@ -530,8 +618,10 @@ public sealed class MainForm : Form
     private void ApplyLockedPresentation()
     {
         list.ContextMenuStrip?.Close();
+        groups.ContextMenuStrip?.Close();
         list.Items.Clear();
         search.Clear();
+        ResetGroups();
         updateItemMenuState();
         tray.Text = "Vaultee — locked";
         status.Text = "Locked · choose Unlock vault to continue";
@@ -733,6 +823,7 @@ public sealed class MainForm : Form
     }
 
     private string Selected() => list.SelectedItems.Count == 1 ? (string)list.SelectedItems[0].Tag! : throw new InvalidOperationException("Select an item.");
+    private List<string> SelectedIds() => list.SelectedItems.Cast<ListViewItem>().Select(i => (string)i.Tag!).ToList();
     private void Run(Action action, IWin32Window? owner = null)
     {
         try
@@ -792,13 +883,18 @@ public sealed class MainForm : Form
 
     private void RefreshRecords()
     {
-        var selectedId = list.SelectedItems.Count == 1 ? (string?)list.SelectedItems[0].Tag : null;
+        var selectedIds = SelectedIds().ToHashSet(StringComparer.Ordinal);
         list.Items.Clear();
         try { SessionSecurity.RequireUnlocked(); }
-        catch (InvalidOperationException) { status.Text = "Locked · choose Unlock vault to continue"; return; }
-        foreach (var (item, hasCompromisedSigner) in controller.ListRecordEntries())
+        catch (InvalidOperationException) { ResetGroups(); status.Text = "Locked · choose Unlock vault to continue"; return; }
+        var entries = controller.ListRecordEntries();
+        RefreshGroups(entries);
+        foreach (var (item, hasCompromisedSigner) in entries)
         {
-            if (!string.Join(" ", item.Name, item.Url, item.Username).Contains(search.Text, StringComparison.OrdinalIgnoreCase))
+            if (!InSelectedGroup(item))
+                continue;
+            if (!string.Join(" ", item.Name, item.Url, item.Username).Contains(search.Text, StringComparison.OrdinalIgnoreCase) &&
+                !item.Tags.Any(tag => tag.Contains(search.Text, StringComparison.OrdinalIgnoreCase)))
                 continue;
             var row = new ListViewItem(new[] { item.Name, item.Url, item.Username })
             {
@@ -811,12 +907,152 @@ public sealed class MainForm : Form
             }
             row.BackColor = FormAppearance.RowBackground(list.Items.Count);
             list.Items.Add(row);
-            if (item.RecordId == selectedId)
+            if (selectedIds.Contains(item.RecordId))
                 row.Selected = true;
         }
 
+        RebuildMoveMenus(entries);
         status.Text = "Saved locally · " + controller.Store.FilePath;
         updateItemMenuState();
+    }
+
+    private void RefreshGroups(IReadOnlyList<(CredentialMetadata Metadata, bool HasCompromisedSigner)> entries)
+    {
+        refreshingGroups = true;
+        try
+        {
+            var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (item, _) in entries)
+                foreach (string tag in item.Tags)
+                    counts[tag] = counts.TryGetValue(tag, out int count) ? count + 1 : 1;
+            int ungrouped = entries.Count(e => e.Metadata.Tags.Count == 0);
+            groups.BeginUpdate();
+            groups.Nodes.Clear();
+            var all = new TreeNode($"All Items ({entries.Count})") { Tag = new GroupKey(GroupScope.All, "") };
+            groups.Nodes.Add(all);
+            groups.Nodes.Add(new TreeNode($"Ungrouped ({ungrouped})") { Tag = new GroupKey(GroupScope.Ungrouped, "") });
+            foreach (string tag in counts.Keys.OrderBy(t => t, StringComparer.OrdinalIgnoreCase))
+                groups.Nodes.Add(new TreeNode($"{tag} ({counts[tag]})") { Tag = new GroupKey(GroupScope.Tag, tag) });
+            groups.EndUpdate();
+            var match = groups.Nodes.Cast<TreeNode>().FirstOrDefault(n => SameScope(n.Tag, groupScope));
+            groups.SelectedNode = match ?? all;
+            groupScope = match?.Tag as GroupKey ?? new GroupKey(GroupScope.All, "");
+        }
+        finally
+        {
+            refreshingGroups = false;
+        }
+    }
+
+    private void ResetGroups()
+    {
+        refreshingGroups = true;
+        try
+        {
+            groups.Nodes.Clear();
+            groupScope = new GroupKey(GroupScope.All, "");
+        }
+        finally
+        {
+            refreshingGroups = false;
+        }
+    }
+
+    private bool InSelectedGroup(CredentialMetadata item) => groupScope.Scope switch
+    {
+        GroupScope.All => true,
+        GroupScope.Ungrouped => item.Tags.Count == 0,
+        _ => item.Tags.Contains(groupScope.Tag, StringComparer.OrdinalIgnoreCase),
+    };
+
+    private static bool SameScope(object? nodeTag, GroupKey scope) =>
+        nodeTag is GroupKey node && node.Scope == scope.Scope &&
+        (node.Scope != GroupScope.Tag || node.Tag.Equals(scope.Tag, StringComparison.OrdinalIgnoreCase));
+
+    private void RebuildMoveMenus(IReadOnlyList<(CredentialMetadata Metadata, bool HasCompromisedSigner)> entries)
+    {
+        var tags = entries.SelectMany(e => e.Metadata.Tags)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        foreach (var parent in new[] { menuMoveGroup, ctxMoveGroup })
+        {
+            parent.DropDownItems.Clear();
+            foreach (string tag in tags)
+            {
+                string target = tag;
+                parent.DropDownItems.Add(target, null, (_, _) => Run(() => MoveSelectedToGroup(target)));
+            }
+            if (tags.Count != 0)
+                parent.DropDownItems.Add(new ToolStripSeparator());
+            parent.DropDownItems.Add("New group…", null, (_, _) => Run(NewGroupAction));
+            FormAppearance.StyleMenu(parent.DropDown);
+        }
+    }
+
+    private void MoveSelectedToGroup(string tag)
+    {
+        var ids = SelectedIds();
+        if (ids.Count == 0)
+            throw new InvalidOperationException("Select an item.");
+        controller.SetRecordTags(ids, [tag]);
+        RefreshRecords();
+        status.Text = ids.Count == 1 ? $"Moved to {tag}." : $"Moved {ids.Count} items to {tag}.";
+    }
+
+    private void RemoveSelectedFromGroup()
+    {
+        if (groupScope.Scope != GroupScope.Tag)
+            throw new InvalidOperationException("Select a group first.");
+        var ids = SelectedIds();
+        if (ids.Count == 0)
+            throw new InvalidOperationException("Select an item.");
+        controller.RemoveRecordTag(ids, groupScope.Tag);
+        RefreshRecords();
+    }
+
+    private void NewGroupAction()
+    {
+        var ids = SelectedIds();
+        if (ids.Count == 0)
+        {
+            MessageBox.Show(this, "Select one or more entries first.", "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        using var dialog = new GroupNameDialog("New group", "Group name:", "");
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.GroupName is not { } name)
+            return;
+        controller.SetRecordTags(ids, [name]);
+        groupScope = new GroupKey(GroupScope.Tag, name);
+        RefreshRecords();
+        status.Text = ids.Count == 1 ? $"Moved to {name}." : $"Moved {ids.Count} items to {name}.";
+    }
+
+    private void RenameGroupAction()
+    {
+        if (groupScope.Scope != GroupScope.Tag)
+            throw new InvalidOperationException("Select a group first.");
+        string old = groupScope.Tag;
+        using var dialog = new GroupNameDialog("Rename group", "Group name:", old);
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.GroupName is not { } name)
+            return;
+        controller.RenameTag(old, name);
+        groupScope = new GroupKey(GroupScope.Tag, name);
+        RefreshRecords();
+        status.Text = $"Renamed group to {name}.";
+    }
+
+    private void DeleteGroupAction()
+    {
+        if (groupScope.Scope != GroupScope.Tag)
+            throw new InvalidOperationException("Select a group first.");
+        string tag = groupScope.Tag;
+        int count = controller.ListRecords().Count(r => r.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase));
+        if (Confirm($"Remove the group {tag} from {count} item(s)? The items themselves are kept.", "Delete group", MessageBoxButtons.YesNo) != DialogResult.Yes)
+            return;
+        controller.DeleteTag(tag);
+        groupScope = new GroupKey(GroupScope.All, "");
+        RefreshRecords();
     }
 
     private void Edit(RecordMode mode, bool note)
@@ -850,11 +1086,36 @@ public sealed class MainForm : Form
     {
         dialogs ??= new VaultImportDialogs();
         using var lease = controller.RequiresHardwareEnrollment ? null : controller.Lease.Acquire();
+        return ImportVaultCore(owner, controller, dialogs,
+            (candidate, master) => controller.Import(candidate, master, () => VaultImportDialogs.ReadPhrase(owner, null, true)),
+            (archive, master) => controller.ImportPortable(archive, master, () => VaultImportDialogs.ReadPhrase(owner, null, true), lease));
+    }
+
+    internal static bool ImportVaultFresh(Form owner, AppController controller, VaultHardwareBinding hardware, IVaultImportDialogs? dialogs = null)
+    {
+        dialogs ??= new VaultImportDialogs();
+        return ImportVaultCore(owner, controller, dialogs,
+            (candidate, master) => controller.ImportFresh(candidate, master, hardware),
+            (archive, master) => controller.ImportFreshPortable(archive, master, hardware));
+    }
+
+    private static bool ImportVaultCore(Form owner, AppController controller, IVaultImportDialogs dialogs,
+        Action<LocalVaultSnapshot, SecretBuffer> import, Action<PortableArchive, SecretBuffer> importPortable)
+    {
         string? file = dialogs.SelectFile(owner);
         if (file is null)
             return false;
         ExportPeek peek = VaultTransfer.PeekExport(file);
-        if (peek is { Version: 2, SecretKind: { } portableKind })
+        string? expectedPq = null;
+        if (peek.Version is 3 or 4)
+        {
+            PqSignatures.RequireSupported();
+            string fingerprint = VaultTransfer.PeekPqFingerprint(file);
+            if (!dialogs.ConfirmPqFingerprint(owner, fingerprint))
+                return false;
+            expectedPq = fingerprint;
+        }
+        if (peek is { Version: 2 or 4, SecretKind: { } portableKind })
         {
             using var portableSigner = dialogs.SelectSigner(owner, controller.SignCert);
             if (portableSigner is null)
@@ -862,24 +1123,30 @@ public sealed class MainForm : Form
             using var secret = dialogs.ReadExportSecret(owner, portableKind);
             if (secret is null)
                 return false;
-            using var archive = controller.ReadPortableImport(file, portableSigner, secret);
+            using var archive = peek.Version == 4
+                ? controller.ReadPortableImportV4(file, portableSigner, secret, expectedPq!)
+                : controller.ReadPortableImport(file, portableSigner, secret);
             using var portableMaster = dialogs.ReadPhrase(owner);
             if (portableMaster is null)
                 return false;
             if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(portableMaster.Span, archive.Snapshot.Identity.VaultId), archive.Snapshot.MasterVerifier))
                 throw new InvalidOperationException("Incorrect recovery phrase.");
-            if (!dialogs.ConfirmReplacement(owner, archive.Snapshot))
+            if (!dialogs.ConfirmReplacement(owner, archive.Snapshot, controller.Store.Exists))
                 return false;
-            controller.ImportPortable(archive, portableMaster, () => VaultImportDialogs.ReadPhrase(owner, null, true), lease);
+            importPortable(archive, portableMaster);
             return true;
         }
         using var sourceSigner = dialogs.SelectSigner(owner, controller.SignCert);
         if (sourceSigner is null)
             return false;
         LocalVaultSnapshot candidate;
+        LocalVaultSnapshot ReadStandard(System.Security.Cryptography.X509Certificates.X509Certificate2? card) =>
+            peek.Version == 3
+                ? controller.ReadImportV3(file, sourceSigner, expectedPq!, card)
+                : controller.ReadImport(file, sourceSigner, card);
         try
         {
-            candidate = controller.ReadImport(file, sourceSigner);
+            candidate = ReadStandard(null);
         }
         catch (System.Security.Cryptography.CryptographicException) when (controller.RequiresHardwareEnrollment)
         {
@@ -897,7 +1164,7 @@ public sealed class MainForm : Form
                 if (selected.Count == 0)
                     return false;
                 using var sourceCard = selected[0];
-                candidate = controller.ReadImport(file, sourceSigner, sourceCard);
+                candidate = ReadStandard(sourceCard);
             }
             finally
             {
@@ -910,9 +1177,9 @@ public sealed class MainForm : Form
             return false;
         if (!System.Security.Cryptography.CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
             throw new InvalidOperationException("Incorrect recovery phrase.");
-        if (!dialogs.ConfirmReplacement(owner, candidate))
+        if (!dialogs.ConfirmReplacement(owner, candidate, controller.Store.Exists))
             return false;
-        controller.Import(candidate, master, () => VaultImportDialogs.ReadPhrase(owner, null, true));
+        import(candidate, master);
         return true;
     }
 
@@ -929,6 +1196,7 @@ public sealed class MainForm : Form
             unlockForm.ForceClose();
             unlockForm.Dispose();
             list.ContextMenuStrip?.Dispose();
+            groups.ContextMenuStrip?.Dispose();
             tray.Visible = false;
             tray.ContextMenuStrip?.Dispose();
             tray.Dispose();

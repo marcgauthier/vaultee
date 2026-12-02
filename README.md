@@ -11,7 +11,7 @@ Built with Windows Forms for .NET 8 and .NET 10 with zero external NuGet depende
 - **[Download Vaultee for Windows (.NET 10 & .NET 8, x64 & ARM64)](docs/DOWNLOAD.md)**
 - **[User Manual & Format Reference](docs/MANUAL.md)** · **[Security Architecture](docs/SECURITY.md)** · **[Security Controls](docs/CONTROLS.md)**
 
-The Windows client uses .NET, Windows Forms and Windows OS APIs. It has no NuGet package dependencies.
+The Windows client uses .NET, Windows Forms and Windows OS APIs. Its only NuGet package is the pinned ML-DSA polyfill on the .NET 8 target (the .NET 10 target uses the inbox API).
 
 Windows integrations include current-user DPAPI, smart-card certificate providers, clipboard controls, capture exclusion, session events and native locked memory. The smart-card provider and .NET Desktop Runtime are installed separately on the destination Windows computer.
 
@@ -56,7 +56,7 @@ dotnet run --project CLIENT/tests/Vaultee.Windows.Tests -c Release
 
 These commands use .NET 8 by default. Add `-p:VaulteeTargetFramework=net10.0` to build or test the .NET 10 target.
 
-Use `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` only on a test desktop: clipboard tests replace clipboard contents. When NuGet's audit service is unreachable, restore/build this package-free solution with `-p:NuGetAudit=false --ignore-failed-sources`; this does not change application security checks.
+Use `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` only on a test desktop: clipboard tests replace clipboard contents. The .NET 8 target restores one pinned NuGet package (`Microsoft.Bcl.Cryptography`, for ML-DSA; see the AGENTS.md exception) while the .NET 10 target uses the inbox API; both publish to a single executable with no loose assemblies. When NuGet's audit service is unreachable, restore/build with `-p:NuGetAudit=false --ignore-failed-sources`; this does not change application security checks.
 
 The v1.0 .NET 10 Release build passed with zero warnings or errors. Core passed 130 tests and the interactive Windows suite passed 105, including clipboard expiry and the current-user DPAPI round trip. Two real-card cases and the login registry integration were skipped. The independent current-user DPAPI probes passed. Physical lost-card recovery, cross-profile isolation and verification of the Authenticode-signed release remain pending.
 

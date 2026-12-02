@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Vaultee.Core.Certificates;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Models;
 using Vaultee.Core.Storage;
@@ -17,6 +18,8 @@ internal static class TpmJourneyTests
     {
         TestRunner.Add("hardware/tpm-enrollment-restart-and-adds", FullJourney);
         TestRunner.Add("hardware/tpm-mixed-operations-soak", MixedOperationsSoak);
+        TestRunner.Add("hardware/tpm-fresh-import-portable", FreshImportPortable);
+        TestRunner.Add("hardware/tpm-discard-enrollment-cleans-up", DiscardEnrollment);
     }
 
     private static void MixedOperationsSoak()
@@ -336,6 +339,95 @@ internal static class TpmJourneyTests
                 }
                 Assert.Equal(2, controller.ListRecords().Count);
             }
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+            CleanupTpmArtifacts(binding, directory);
+        }
+    }
+
+    private static void FreshImportPortable()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
+            throw new TestSkippedException("Set VAULTEE_TEST_TPM=1.");
+        UiWorkflowTests.Interactive();
+        string sourceDirectory = Directory.CreateTempSubdirectory("vaultee-tpm-fresh-src-").FullName;
+        string destDirectory = Directory.CreateTempSubdirectory("vaultee-tpm-fresh-dst-").FullName;
+        VaultHardwareBinding? sourceBinding = null;
+        VaultHardwareBinding? destBinding = null;
+        try
+        {
+            string file;
+            string phrase;
+            string recordId = Guid.NewGuid().ToString("N");
+            byte[] signerRaw;
+            string? sourcePq = null;
+            using var code = VaultTransfer.GenerateExportCode();
+            using (var source = new AppController(sourceDirectory))
+            {
+                using var enrollmentPin = SecretBuffer.FromText("517294");
+                phrase = source.CreateTpmVault(enrollmentPin);
+                sourceBinding = source.ReadHardwareBinding();
+                signerRaw = source.SignCert!.RawData;
+                sourcePq = source.Store.Load().Identity.PqSigningKeyId;
+                source.PinPrompt = _ => SecretBuffer.FromText("123456");
+                source.StageSave(WorkflowTests.Fixture.Input(recordId, "TPM fresh import"));
+                file = Path.Combine(sourceDirectory, "portable.vaultee");
+                source.ExportPortable(file, code, ExportSecretKind.GeneratedCode);
+            }
+            using (var dest = new AppController(destDirectory))
+            {
+                using var destPin = SecretBuffer.FromText("654321");
+                destBinding = dest.PrepareTpmEnrollment(destPin);
+                dest.PinPrompt = _ => SecretBuffer.FromText("123456");
+                using var signerPublic = CertificateSelector.LoadPublicCertificate(signerRaw);
+                using var archive = VaultTransfer.PeekExport(file).Version == 4 && sourcePq is not null
+                    ? dest.ReadPortableImportV4(file, signerPublic, code, sourcePq)
+                    : dest.ReadPortableImport(file, signerPublic, code);
+                using var master = VaultMnemonic.ToEntropy(phrase);
+                dest.ImportFreshPortable(archive, master, destBinding);
+                Assert.Equal(destBinding, dest.ReadHardwareBinding());
+                Assert.Equal(2, dest.Store.Load().Version);
+                using var lease = dest.Lease.Acquire();
+                using var record = dest.OpenRecord(recordId, lease);
+                Assert.Equal("synthetic-password", record.PasswordString());
+            }
+        }
+        finally
+        {
+            SessionSecurity.Lock();
+            SessionSecurity.Unlock(() => { });
+            Application.DoEvents();
+            CleanupTpmArtifacts(sourceBinding, sourceDirectory);
+            CleanupTpmArtifacts(destBinding, destDirectory);
+        }
+    }
+
+    private static void DiscardEnrollment()
+    {
+        if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
+            throw new TestSkippedException("Set VAULTEE_TEST_TPM=1.");
+        UiWorkflowTests.Interactive();
+        string directory = Directory.CreateTempSubdirectory("vaultee-tpm-discard-").FullName;
+        VaultHardwareBinding? binding = null;
+        var provider = new CngProvider("Microsoft Platform Crypto Provider");
+        try
+        {
+            using var controller = new AppController(directory);
+            using var pin = SecretBuffer.FromText("517294");
+            var enrollment = controller.PrepareTpmEnrollment(pin);
+            binding = enrollment;
+            Assert.True(CngKey.Exists(enrollment.TpmKeyName!, provider, CngKeyOpenOptions.Silent), "Enrollment left no TPM key.");
+            controller.DiscardTpmEnrollment(enrollment);
+            binding = null;
+            Assert.False(CngKey.Exists(enrollment.TpmKeyName!, provider, CngKeyOpenOptions.Silent), "Discarded enrollment left a TPM key.");
+            using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+            store.Open(OpenFlags.ReadOnly);
+            Assert.Equal(0, store.Certificates.Find(X509FindType.FindByThumbprint, enrollment.Signing, false).Count);
+            Assert.False(controller.Store.Exists, "Discarded enrollment wrote a vault.");
         }
         finally
         {

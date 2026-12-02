@@ -18,6 +18,13 @@ internal static class HardwareTests
         TestRunner.Add("windows-login/run-key-roundtrip-and-restore", LoginStartup);
     }
 
+    private static LocalVaultSnapshot ReadStandard(string path, RSA key, RSA signer, AppController controller)
+    {
+        if (VaultTransfer.PeekExport(path).Version == 3)
+            return VaultTransfer.ReadV3(path, key, signer, controller.Store.Load().Identity.PqSigningKeyId!);
+        return VaultTransfer.Read(path, key, signer);
+    }
+
     private static void TpmEnrollmentAndRestart()
     {
         if (Environment.GetEnvironmentVariable("VAULTEE_TEST_TPM") != "1")
@@ -60,7 +67,7 @@ internal static class HardwareTests
             using var key = TpmVaultKey.Open(binding!.TpmKeyName!, pin);
             using var rsa = new RSACng(key);
             using var signer = restarted.SignCert!.GetRSAPublicKey()!;
-            var archive = VaultTransfer.Read(Path.Combine(directory, "test.vaultee"), rsa, signer);
+            var archive = ReadStandard(Path.Combine(directory, "test.vaultee"), rsa, signer, restarted);
             Assert.Equal(1, archive.Version);
             Assert.True(archive.Hardware is null, "A portable export contained the hardware binding.");
             byte[] previous = File.ReadAllBytes(restarted.Store.FilePath);
@@ -128,12 +135,12 @@ internal static class HardwareTests
             using var signer = restarted.SignCert!.GetRSAPublicKey()!;
             using var localKey = TpmVaultKey.Open(binding!.TpmKeyName!, pin);
             using var localRsa = new RSACng(localKey);
-            var archive = VaultTransfer.Read(archivePath, localRsa, signer);
+            var archive = ReadStandard(archivePath, localRsa, signer, restarted);
             Assert.Equal(1, archive.Version);
             Assert.True(archive.Hardware is null, "A portable export contained the hardware binding.");
             Assert.Equal(0, archive.DeviceMaster.Length);
             using var stranger = RSA.Create(2048);
-            Assert.Throws<CryptographicException>(() => VaultTransfer.Read(archivePath, stranger, signer));
+            Assert.Throws<CryptographicException>(() => ReadStandard(archivePath, stranger, signer, restarted));
         }
         finally
         {
@@ -184,9 +191,20 @@ internal static class HardwareTests
             restarted.ReloadCertificates();
             SessionSecurity.Unlock(attempt => restarted.VerifyTpmUnlock(pin, attempt));
             restarted.PinPrompt = _ => SecretBuffer.FromText("123456");
+            string? pqId = VaultTransfer.PeekExport(file).Version == 4
+                ? restarted.Store.Load().Identity.PqSigningKeyId
+                : null;
             using var wrong = VaultTransfer.GenerateExportCode();
-            Assert.Throws<CryptographicException>(() => restarted.ReadPortableImport(file, restarted.SignCert!, wrong));
-            using var archive = restarted.ReadPortableImport(file, restarted.SignCert!, code);
+            Assert.Throws<CryptographicException>(() =>
+            {
+                if (pqId is null)
+                    restarted.ReadPortableImport(file, restarted.SignCert!, wrong);
+                else
+                    restarted.ReadPortableImportV4(file, restarted.SignCert!, wrong, pqId);
+            });
+            using var archive = pqId is null
+                ? restarted.ReadPortableImport(file, restarted.SignCert!, code)
+                : restarted.ReadPortableImportV4(file, restarted.SignCert!, code, pqId);
             using var master = VaultMnemonic.ToEntropy(restarted.RecoveryPhrase());
             restarted.ImportPortable(archive, master);
             Assert.Equal(binding, restarted.ReadHardwareBinding());

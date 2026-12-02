@@ -16,4 +16,6 @@ PortableExportTests.Register();
 OwnershipTests.Register();
 PasswordAgeReportTests.Register();
 PinLockoutTests.Register();
+PqTests.Register();
+TagNamesTests.Register();
 return await TestRunner.RunAsync();

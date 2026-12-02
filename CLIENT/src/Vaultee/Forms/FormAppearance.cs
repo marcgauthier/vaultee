@@ -142,6 +142,14 @@ internal static class FormAppearance
         list.DrawSubItem += (_, e) => e.DrawDefault = true;
     }
 
+    internal static void StyleTree(TreeView tree)
+    {
+        if (SystemInformation.HighContrast) return;
+        tree.BackColor = Surface;
+        tree.ForeColor = Ink;
+        tree.BorderStyle = BorderStyle.None;
+    }
+
     internal static void StyleMenu(ToolStrip strip)
     {
         if (SystemInformation.HighContrast) return;

@@ -47,6 +47,9 @@ internal static class UiWorkflowTests
         TestRunner.Add("ui/unlock-form-refresh-and-certificate-persistence", UnlockFormRefreshAndPersistence);
         TestRunner.Add("ui/about-and-install-forms-behavior", AboutAndInstallFormsBehavior);
         TestRunner.Add("ui/pin-lockout-warning-shown-in-main-form", PinLockoutWarningInMainForm);
+        TestRunner.Add("ui/record-dialog-tags-roundtrip", RecordDialogTags);
+        TestRunner.Add("ui/sidebar-groups-filter-search-and-bulk-move", SidebarGroups);
+        TestRunner.Add("ui/sidebar-rename-and-delete-group", SidebarGroupRenameDelete);
     }
 
     private sealed class Dialogs : IVaultImportDialogs
@@ -67,7 +70,14 @@ internal static class UiWorkflowTests
             IssuedExportSecret = ExportSecret is null ? null
                 : kind == ExportSecretKind.GeneratedCode ? VaultMnemonic.ToEntropy(ExportSecret)
                 : SecretBuffer.FromText(ExportSecret);
-        public bool ConfirmReplacement(Form owner, LocalVaultSnapshot snapshot)
+        internal bool ConfirmPq = true;
+        internal string? SeenPqFingerprint;
+        public bool ConfirmPqFingerprint(Form owner, string fingerprintHex)
+        {
+            SeenPqFingerprint = fingerprintHex;
+            return ConfirmPq;
+        }
+        public bool ConfirmReplacement(Form owner, LocalVaultSnapshot snapshot, bool existingVault = true)
         {
             Confirmations++;
             Assert.True(snapshot.Records.Count > 0, "Confirmation lacked record count.");
@@ -989,7 +999,7 @@ internal static class UiWorkflowTests
             var addNoteItem = ctxItems.Single(i => i.Text == "Add secure note");
             var viewItem = ctxItems.Single(i => i.Text == "View");
             var copySecretItem = ctxItems.Single(i => i.Text == "Copy password / note");
-            string[] selectionDependent = ["View", "Edit", "Delete", "Mark signing key compromised…", "Copy username", "Copy password / note", "Change PIN…"];
+            string[] selectionDependent = ["View", "Edit", "Delete", "Mark signing key compromised…", "Copy username", "Copy password / note", "Change PIN…", "Move to group", "Remove from this group"];
 
             // No selection: top Items menu and context menu only enable Add actions.
             list.SelectedItems.Clear();
@@ -1017,6 +1027,8 @@ internal static class UiWorkflowTests
             {
                 if (menuItem.Text == "Change PIN…")
                     Assert.False(menuItem.Enabled, "Change PIN must stay disabled while the item is locked.");
+                else if (menuItem.Text == "Remove from this group")
+                    Assert.False(menuItem.Enabled, "Remove from this group must stay disabled while All Items is selected in the sidebar.");
                 else
                     Assert.True(menuItem.Enabled, "Top Items action should be enabled when an item is selected: " + menuItem.Text);
             }
@@ -1441,5 +1453,149 @@ internal static class UiWorkflowTests
         Assert.True(lockoutWarnings[0].Contains("temporarily locked", StringComparison.OrdinalIgnoreCase),
             "MainForm must display the PIN lockout warning message.");
         Assert.False(Application.OpenForms.OfType<RecordDialog>().Any(), "Locked-out record must not open RecordDialog.");
+    }
+
+    private static void RecordDialogTags()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var saved = WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "tagged");
+        saved.Tags = new List<string> { "Work" };
+        f.Controller.StageSave(saved);
+        var id = saved.RecordId;
+        using var lease = f.Controller.Lease.Acquire();
+        using var record = f.Controller.OpenRecord(id, lease);
+        using var clipboard = new ClipboardService();
+        using var edit = new RecordDialog(RecordMode.Edit, record, clipboard, 24);
+        Show(edit);
+        Assert.Equal("Work", Field<TextBox>(edit, "_txtTags").Text);
+        Field<TextBox>(edit, "_txtTags").Text = "Lab, Production";
+        Controls(edit).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        Assert.Equal(DialogResult.OK, edit.DialogResult);
+        Assert.True(edit.Result!.Tags!.SequenceEqual(new[] { "Lab", "Production" }), "Dialog did not parse tags.");
+        f.Controller.StageSave(edit.Result);
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == id).Tags.SequenceEqual(new[] { "Lab", "Production" }), "Saved tags differ.");
+        using var opened = f.Controller.OpenRecord(id, lease);
+        using var view = new RecordDialog(RecordMode.View, opened, clipboard, 24);
+        Show(view);
+        Assert.Equal("Lab, Production", Field<TextBox>(view, "_txtTags").Text);
+        Assert.True(Field<TextBox>(view, "_txtTags").ReadOnly, "View permits tag editing.");
+        view.Close();
+    }
+
+    private static TreeNode GroupNode(TreeView groups, string tag) =>
+        groups.Nodes.Cast<TreeNode>().Single(n => n.Text.StartsWith(tag + " (", StringComparison.Ordinal));
+
+    private static void SidebarGroups()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var alpha = WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "Alpha");
+        alpha.Tags = new List<string> { "Work" };
+        f.Controller.StageSave(alpha);
+        var beta = WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "Beta");
+        beta.Tags = new List<string> { "Lab" };
+        f.Controller.StageSave(beta);
+        var gammaId = f.Add("Gamma");
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        var list = Controls(main).OfType<ListView>().Single();
+        var search = Controls(main).OfType<TextBox>().Single();
+        var groups = Field<TreeView>(main, "groups");
+        Assert.Equal(4, groups.Nodes.Count);
+        Assert.Equal("All Items (3)", groups.Nodes[0].Text);
+        Assert.Equal("Ungrouped (1)", groups.Nodes[1].Text);
+        Assert.Equal("Lab (1)", groups.Nodes[2].Text);
+        Assert.Equal("Work (1)", groups.Nodes[3].Text);
+
+        // Selecting a group filters; search composes within it and
+        // matches tags ("Beta" carries "Lab" only as a tag).
+        groups.SelectedNode = groups.Nodes[2];
+        Application.DoEvents();
+        Assert.Equal(1, list.Items.Count);
+        Assert.Equal("Beta", list.Items[0].Text);
+        search.Text = "alpha";
+        Assert.Equal(0, list.Items.Count);
+        search.Text = "lab";
+        Assert.Equal(1, list.Items.Count);
+        search.Clear();
+        groups.SelectedNode = groups.Nodes[1];
+        Application.DoEvents();
+        Assert.Equal(1, list.Items.Count);
+        Assert.Equal("Gamma", list.Items[0].Text);
+        groups.SelectedNode = groups.Nodes[0];
+        Application.DoEvents();
+        Assert.Equal(3, list.Items.Count);
+
+        // Bulk move via the Items menu replaces the tag set.
+        list.Items[1].Selected = true;
+        list.Items[2].Selected = true;
+        var items = main.MainMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Items");
+        var move = items.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Move to group");
+        move.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Work").PerformClick();
+        Application.DoEvents();
+        Assert.Equal("Work (3)", GroupNode(groups, "Work").Text);
+        Assert.False(groups.Nodes.Cast<TreeNode>().Any(n => n.Text.StartsWith("Lab (", StringComparison.Ordinal)), "Empty group lingered.");
+        Assert.Equal("Ungrouped (0)", groups.Nodes[1].Text);
+
+        // Removing from the selected group keeps other entries put.
+        groups.SelectedNode = GroupNode(groups, "Work");
+        Application.DoEvents();
+        Assert.Equal(3, list.Items.Count);
+        list.SelectedItems.Clear();
+        list.Items[0].Selected = true;
+        var remove = items.DropDownItems.OfType<ToolStripMenuItem>().Single(i => i.Text == "Remove from this group");
+        Assert.True(remove.Enabled, "Remove from this group must enable with a group node and selection.");
+        remove.PerformClick();
+        Application.DoEvents();
+        Assert.Equal("Work (2)", GroupNode(groups, "Work").Text);
+        Assert.Equal("Ungrouped (1)", groups.Nodes[1].Text);
+        Assert.Equal(2, list.Items.Count);
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == alpha.RecordId).Tags.Count);
+        Assert.Equal("Work", f.Controller.ListRecords().Single(r => r.RecordId == beta.RecordId).Tags.Single());
+        Assert.Equal("Work", f.Controller.ListRecords().Single(r => r.RecordId == gammaId).Tags.Single());
+    }
+
+    private static void SidebarGroupRenameDelete()
+    {
+        Interactive();
+        using var f = new WorkflowTests.Fixture();
+        var saved = WorkflowTests.Fixture.Input(Guid.NewGuid().ToString("N"), "entry");
+        saved.Tags = new List<string> { "Work" };
+        f.Controller.StageSave(saved);
+        using var main = new MainForm(f.Controller);
+        Show(main);
+        var groups = Field<TreeView>(main, "groups");
+
+        using var timer = new System.Windows.Forms.Timer { Interval = 50 };
+        timer.Tick += (_, _) =>
+        {
+            var dialog = Application.OpenForms.OfType<GroupNameDialog>().FirstOrDefault();
+            if (dialog is null)
+                return;
+            Field<TextBox>(dialog, "_txtName").Text = "Production";
+            Controls(dialog).OfType<Button>().Single(b => b.Text == "OK").PerformClick();
+        };
+        timer.Start();
+        groups.SelectedNode = GroupNode(groups, "Work");
+        groups.ContextMenuStrip!.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Rename…").PerformClick();
+        timer.Stop();
+        Application.DoEvents();
+        Assert.Equal("Production (1)", GroupNode(groups, "Production").Text);
+        Assert.False(groups.Nodes.Cast<TreeNode>().Any(n => n.Text.StartsWith("Work (", StringComparison.Ordinal)), "Old group lingered.");
+        Assert.Equal("Production", f.Controller.ListRecords().Single().Tags.Single());
+
+        main.ConfirmHandler = (_, _, _) => DialogResult.No;
+        groups.SelectedNode = GroupNode(groups, "Production");
+        groups.ContextMenuStrip.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Delete…").PerformClick();
+        Application.DoEvents();
+        Assert.Equal("Production (1)", GroupNode(groups, "Production").Text);
+        main.ConfirmHandler = (_, _, _) => DialogResult.Yes;
+        groups.ContextMenuStrip.Items.OfType<ToolStripMenuItem>().Single(i => i.Text == "Delete…").PerformClick();
+        Application.DoEvents();
+        Assert.False(groups.Nodes.Cast<TreeNode>().Any(n => n.Text.StartsWith("Production (", StringComparison.Ordinal)), "Deleted group lingered.");
+        Assert.Equal("Ungrouped (1)", groups.Nodes[1].Text);
+        Assert.Equal(1, f.Controller.ListRecords().Count);
+        Assert.Equal("synthetic-password", f.Password(saved.RecordId));
     }
 }

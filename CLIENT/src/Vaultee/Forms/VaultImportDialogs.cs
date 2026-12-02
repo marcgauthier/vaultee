@@ -10,7 +10,8 @@ internal interface IVaultImportDialogs
     X509Certificate2? SelectSigner(Form owner, X509Certificate2? selectedSigner);
     SecretBuffer? ReadPhrase(Form owner);
     SecretBuffer? ReadExportSecret(Form owner, ExportSecretKind kind);
-    bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate);
+    bool ConfirmPqFingerprint(Form owner, string fingerprintHex);
+    bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate, bool existingVault = true);
 }
 
 internal sealed class VaultImportDialogs : IVaultImportDialogs
@@ -87,5 +88,12 @@ internal sealed class VaultImportDialogs : IVaultImportDialogs
         return result;
     }
 
-    public bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate) => ConfirmMessage(owner, $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? Existing items will be replaced after an encrypted local backup is saved.", "Import vault", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
+    public bool ConfirmPqFingerprint(Form owner, string fingerprintHex) => ConfirmMessage(owner,
+        $"This archive carries post-quantum signatures from key:\n{fingerprintHex}\n\nConfirm this fingerprint through a trusted source (the source computer's Settings) before importing.",
+        "Confirm archive PQ key", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+
+    public bool ConfirmReplacement(Form owner, LocalVaultSnapshot candidate, bool existingVault = true) => ConfirmMessage(owner, existingVault
+            ? $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? Existing items will be replaced after an encrypted local backup is saved."
+            : $"Import vault {candidate.Identity.VaultId} from {candidate.Created:u} with {candidate.Records.Count} items? This computer has no vault yet; the import will be enrolled to the selected hardware.",
+        "Import vault", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.OK;
 }

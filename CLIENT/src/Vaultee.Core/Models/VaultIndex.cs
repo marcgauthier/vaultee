@@ -18,6 +18,7 @@ public sealed class RecordMetadata
     public string Name { get; set; } = "";
     public string Url { get; set; } = "";
     public string Username { get; set; } = "";
+    public List<string> Tags { get; set; } = new();
     public DateTimeOffset Created
     {
         get; set;

@@ -117,6 +117,13 @@ public sealed class LocalVaultStore
     {
         new TrustedRecordSigner(v.Identity.SigningKeyId, Convert.FromBase64String(v.Identity.SigningPublicKey))
     }.Concat(v.Identity.RetiredSigningKeys.Select(k => new TrustedRecordSigner(k.KeyId, Convert.FromBase64String(k.PublicKey)))).ToList();
+    public static IReadOnlyList<TrustedPqSigner> PqKeys(LocalVaultSnapshot v) =>
+        v.Identity is { PqSigningKeyId: not null, PqSigningPublicKey: not null }
+            ? new[]
+            {
+                new TrustedPqSigner(v.Identity.PqSigningKeyId, Convert.FromBase64String(v.Identity.PqSigningPublicKey))
+            }.Concat(v.Identity.RetiredPqSigningKeys.Select(k => new TrustedPqSigner(k.KeyId, Convert.FromBase64String(k.PublicKey)))).ToList()
+            : new List<TrustedPqSigner>();
     public static string CopyHash(CredentialFile record)
     {
         var bytes = CredentialStore.InnerToJson(record);
@@ -134,7 +141,7 @@ public sealed class LocalVaultStore
     {
         if ((v.Version != 1 || v.Hardware is not null) && (v.Version != 2 || !IsValidHardware(v.Hardware)))
             throw new InvalidDataException("Invalid or unsupported hardware enrollment.");
-        if (v.Identity is null || !StrictJson.IsLowerHex(v.Identity.VaultId, 32) || string.IsNullOrWhiteSpace(v.Identity.UserId) || v.Identity.UserId.Length > 1024 || v.Records is null || v.Records.Count > 10000 || v.MasterVerifier.Length != 32 || v.Identity.RetiredSigningKeys.Count > 8 || v.RevokedKeys.Count > 9 || v.RevokedCopies.Count > 10000)
+        if (v.Identity is null || !StrictJson.IsLowerHex(v.Identity.VaultId, 32) || string.IsNullOrWhiteSpace(v.Identity.UserId) || v.Identity.UserId.Length > 1024 || v.Records is null || v.Records.Count > 10000 || v.MasterVerifier.Length != 32 || v.Identity.RetiredSigningKeys.Count > 8 || v.Identity.RetiredPqSigningKeys is null || v.Identity.RetiredPqSigningKeys.Count > CredentialIdentity.MaxRetiredKeys || v.RevokedKeys.Count > 9 || v.RevokedCopies.Count > 10000)
             throw new InvalidDataException("Unsupported or invalid vault.");
         var ids = new HashSet<string>();
         var keys = Keys(v);
@@ -148,16 +155,31 @@ public sealed class LocalVaultStore
 
         if (keys.Select(k => k.KeyId).Distinct().Count() != keys.Count)
             throw new InvalidDataException("Duplicate signer.");
+        var pqIds = new List<string>();
+        if (v.Identity.PqSigningKeyId is not null || v.Identity.PqSigningPublicKey is not null || v.Identity.RetiredPqSigningKeys.Count > 0)
+        {
+            if (v.Identity.PqSigningKeyId is null || v.Identity.PqSigningPublicKey is null)
+                throw new InvalidDataException("Incomplete PQ signing trust.");
+            ValidatePqKey(v.Identity.PqSigningKeyId, v.Identity.PqSigningPublicKey, pqIds);
+            foreach (var retired in v.Identity.RetiredPqSigningKeys)
+                ValidatePqKey(retired.KeyId, retired.PublicKey, pqIds);
+            if (pqIds.Distinct().Count() != pqIds.Count)
+                throw new InvalidDataException("Duplicate PQ signer.");
+        }
         foreach (var id in v.RevokedKeys)
-            if (!keys.Any(k => k.KeyId == id))
+            if (!keys.Any(k => k.KeyId == id) && !pqIds.Contains(id))
                 throw new InvalidDataException("Unknown revoked signer.");
+        var pqKeys = PqKeys(v);
+        bool requirePq = v.Identity.IsPqEnrolled;
         foreach (var r in v.Records)
         {
             if (!ids.Add(r.RecordId))
                 throw new InvalidDataException("Duplicate record.");
+            if ((r.PqSignature is not null) != requirePq)
+                throw new InvalidDataException("PQ signature does not match vault enrollment.");
             var bytes = CredentialStore.InnerToJson(r);
             CryptographicOperations.ZeroMemory(bytes);
-            CredentialSigner.Verify(r, keys);
+            CredentialSigner.Verify(r, keys, pqKeys, requirePq);
             if (!DateTimeOffset.TryParse(r.Metadata.Created, out _) || !DateTimeOffset.TryParse(r.Metadata.Modified, out _) || !DateTimeOffset.TryParse(r.Metadata.PasswordChanged, out _))
                 throw new InvalidDataException("Invalid record date.");
             if (r.Sealed.PinKdf != RecordPin.KdfVaultPbkdf2V1)
@@ -165,6 +187,26 @@ public sealed class LocalVaultStore
             if (v.RevokedKeys.Contains(r.Signature!.KeyId) && (!v.RevokedCopies.TryGetValue(r.RecordId, out var hash) || hash != CopyHash(r)))
                 throw new InvalidDataException("Changed record from revoked signer.");
         }
+    }
+
+    private static void ValidatePqKey(string keyId, string publicKey, List<string> ids)
+    {
+        if (!StrictJson.IsLowerHex(keyId, 64))
+            throw new InvalidDataException("Invalid PQ signing trust.");
+        byte[] raw;
+        try
+        {
+            raw = Convert.FromBase64String(publicKey);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidDataException("Invalid PQ signing trust.");
+        }
+        if (raw.Length != PqSignatures.PublicKeySizeInBytes ||
+            Convert.ToHexString(SHA256.HashData(raw)).ToLowerInvariant() != keyId)
+            throw new InvalidDataException("Invalid PQ signing trust.");
+        using var key = PqSignatures.ImportPublicKey(raw);
+        ids.Add(keyId);
     }
 
     private static bool IsValidHardware(VaultHardwareBinding? binding)

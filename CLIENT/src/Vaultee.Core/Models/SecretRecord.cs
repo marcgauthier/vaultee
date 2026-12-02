@@ -24,6 +24,10 @@ public sealed class SecretRecord : IDisposable
     public string Name { get; set; } = "";
     public string Url { get; set; } = "";
     public string Username { get; set; } = "";
+    // Credential tags (groups) copied from the signature-verified
+    // file metadata on open. Tags are never sealed; like
+    // Name/Url/Username this managed copy is never logged.
+    public List<string> Tags { get; set; } = new();
     public DateTimeOffset Created
     {
         get; set;
@@ -83,6 +87,7 @@ public sealed class SecretRecord : IDisposable
             Name = Name,
             Url = Url,
             Username = Username,
+            Tags = new List<string>(Tags),
             Created = Created,
             PasswordChanged = PasswordChanged,
             Modified = Modified,
@@ -143,6 +148,10 @@ public sealed class SecretInput
     public string Name { get; set; } = "";
     public string Url { get; set; } = "";
     public string Username { get; set; } = "";
+    // Replacement tags for the save, or null to keep the stored
+    // tags. StageSave normalizes a copy; the managed strings stay
+    // uncleared like Name/Url/Username.
+    public List<string>? Tags { get; set; }
     private SecretBuffer _password = new(0);
     public SecretBuffer PasswordUtf8
     {

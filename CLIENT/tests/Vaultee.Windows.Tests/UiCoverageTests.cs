@@ -47,6 +47,8 @@ internal static class UiCoverageTests
         TestRunner.Add("ui/change-pin-through-menu-reseals-record", ChangePinThroughMenu);
         TestRunner.Add("ui/first-run-create-without-certificates-shows-error", FirstRunCreateError);
         TestRunner.Add("ui/first-run-hardware-choice-defaults-to-pki", FirstRunHardwareChoice);
+        TestRunner.Add("ui/first-run-hardware-offers-import", FirstRunHardwareOffersImport);
+        TestRunner.Add("ui/settings-shows-pq-fingerprint", SettingsShowsPqFingerprint);
         TestRunner.Add("ui/first-run-certificates-opens-settings", FirstRunCertificates);
         TestRunner.Add("ui/export-password-validation", ExportPasswordValidation);
         TestRunner.Add("ui/file-menu-portable-export-opens-choice", PortableExportMenu);
@@ -284,7 +286,11 @@ internal static class UiCoverageTests
         Show(main);
         var list = Field<ListView>(main, "list");
         ListViewItem Row(string id) => list.Items.Cast<ListViewItem>().Single(item => Equals(item.Tag, id));
-        void Select(string id) => Row(id).Selected = true;
+        void Select(string id)
+        {
+            list.SelectedItems.Clear();
+            Row(id).Selected = true;
+        }
         Assert.True(list.Items.Cast<ListViewItem>().All(item => string.IsNullOrEmpty(item.ImageKey)),
             "A compromise warning appeared before local revocation.");
 
@@ -815,6 +821,42 @@ internal static class UiCoverageTests
         Assert.Throws<InvalidOperationException>(() => controller.CreateVault());
         Assert.Throws<InvalidOperationException>(() => controller.CreateCardVault());
         Assert.False(controller.Store.Exists, "Setup without hardware wrote a vault.");
+    }
+
+    private static void SettingsShowsPqFingerprint()
+    {
+        Interactive();
+        if (!PqSignatures.IsSupported)
+            throw new TestSkippedException("ML-DSA is not supported on this platform.");
+        using var f = new WorkflowTests.Fixture();
+        using var settings = new SettingsForm(f.Controller);
+        var box = Controls(settings).OfType<TextBox>().Single(b => b.AccessibleName == "Post-quantum key fingerprint");
+        Assert.Equal(f.Controller.Store.Load().Identity.PqSigningKeyId, box.Text);
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            using var rsa = new WorkflowTests.Fixture();
+            using var rsaSettings = new SettingsForm(rsa.Controller);
+            var rsaBox = Controls(rsaSettings).OfType<TextBox>().Single(b => b.AccessibleName == "Post-quantum key fingerprint");
+            Assert.Equal("Not enrolled", rsaBox.Text);
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void FirstRunHardwareOffersImport()
+    {
+        Interactive();
+        using var fixture = new WorkflowTests.Fixture(create: false);
+        using var controller = new AppController(fixture.DirectoryPath, fixture.Protector,
+            () => new X509Certificate2Collection(), requireHardware: true);
+        using var setup = new FirstRunForm(controller);
+        var buttons = Controls(setup).OfType<Button>().Select(b => b.Text).ToArray();
+        Assert.True(buttons.Contains("Create vault") && buttons.Contains("Import vault…"), "Hardware setup lacks create/import.");
+        Assert.False(controller.Store.Exists, "Setup created a vault.");
     }
 
     private static void FirstRunCreateError()

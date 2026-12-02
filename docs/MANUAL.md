@@ -33,9 +33,9 @@ When no vault exists in `%LOCALAPPDATA%\Vaultee\vault.vlt`, choose **PKI card vi
 
 - **PKI card via USB reader.** Insert your card, refresh the certificate list if needed, and choose its encryption and signing certificates. A certificate that supports both roles can be selected twice. Keep only the primary card inserted when creating or unlocking the vault. Windows handles the card PIN prompt.
 - **TPM-backed private store.** Vaultee checks for TPM 2.0 and asks you to enter and confirm a six-digit vault PIN. Windows creates the non-exportable key and its certificate under your user account. This PIN is separate from Windows Hello and the PIN on each record.
-- Both methods support an optional independent PKI recovery certificate. Vaultee shows the **12-word Recovery Sheet** after creation. To restore an encrypted export, first enroll hardware and then use **File → Import encrypted vault…**.
+- Both methods support an optional independent PKI recovery certificate. Choose **Create vault** to start a new vault — Vaultee shows the **12-word Recovery Sheet** after creation — or **Import vault…** to restore an encrypted export: Vaultee first enrolls the destination hardware selected above, then walks through the same [Import encrypted vault](#import-encrypted-vault) steps. An import keeps the source vault's recovery phrase and record PINs, so no new recovery sheet is shown.
 
-Vault creation requires usable hardware. An existing file with an unsupported format or missing enrollment is left in place.
+Vault creation requires usable hardware. An existing file with an unsupported format or missing enrollment is left in place. New vaults also get a post-quantum signing key (ML-DSA-65) when this computer supports it; otherwise the setup window says so and the vault uses classical signatures only.
 
 ---
 
@@ -63,8 +63,9 @@ Create and verify an encrypted export before the certificate expires. If either 
 Once unlocked, the main Vaultee window displays:
 - **Menu bar**: **File**, **Items**, and **About** menus.
 - **Header bar**: Vaultee logo and quick-action buttons (**Add password** and **Add secure note**).
-- **Search box**: Filters the list in real time by matching text across **Name**, **URL**, and **Username** (case-insensitive).
-- **Vault list**: Shows **Name**, **URL**, and **Username** metadata only (no passwords or note contents are decrypted until you open or copy a specific item). Double-clicking any row opens it in **View** mode. Right-clicking opens the item context menu.
+- **Search box**: Filters the list in real time by matching text across **Name**, **URL**, **Username**, and group tags (case-insensitive).
+- **Groups sidebar**: `All Items`, `Ungrouped`, and one node per group tag with entry counts. Selecting a node filters the list; the search box then filters within that group. See [Groups sidebar](#groups-sidebar).
+- **Vault list**: Shows **Name**, **URL**, and **Username** metadata only (no passwords or note contents are decrypted until you open or copy a specific item). Double-clicking a row opens it in **View** mode (single selection only). Select several rows (`Ctrl`/`Shift`-click) to move or delete them together. Right-clicking opens the item context menu; right-clicking a selected row keeps a multi-selection.
 - **Status bar**: Shows local vault status, active file path, or feedback after actions such as unlocking an item or rotating the recovery phrase.
 
 ### Closing, Minimizing, and the System Tray
@@ -119,8 +120,10 @@ Replaces the local vault with a portable `.vaultee` archive (import **replaces**
   3. If the enrolled destination key cannot open the archive, select its source or recovery card. Enter the exported vault's **12-word recovery phrase**.
   4. Confirm replacement after Vaultee verifies the archive signature, decrypts the archive, and checks the recovery phrase verifier.
   5. Enter each restored record's PIN as requested. Vaultee reseals and signs the records for the enrolled destination hardware before replacing the vault.
-- **Portable files**: after step 2, Vaultee detects a portable (version 2) archive and asks for its 12-word export code or export password instead of a card. The recovery phrase, per-record resealing to the destination hardware, backup, and confirmation work as above. No password-derived material remains in the imported vault.
+- **Portable files**: after step 2, Vaultee detects a portable (version 2 or 4) archive and asks for its 12-word export code or export password instead of a card. The recovery phrase, per-record resealing to the destination hardware, backup, and confirmation work as above. No password-derived material remains in the imported vault.
+- **Post-quantum archives**: exports from PQ-enrolled vaults use envelope versions 3 (standard) and 4 (portable) with dual RSA + ML-DSA signatures. Before reading one, Vaultee shows the archive's 64-character PQ fingerprint: confirm it against the source computer's **Settings** fingerprint through a trusted source, as with the signing certificate. On computers without ML-DSA support these archives cannot be imported; version 1 and 2 archives still work everywhere.
 - **Safety & trust**: Vaultee verifies archive signatures with the source certificate you independently trust. Before replacing an existing vault, Vaultee saves a DPAPI-protected backup at `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-<id>`. Same-vault imports cannot undo locally known signer revocations. Cached PINs and owned clipboard data are cleared on import. Older network formats and server backups are not supported import formats.
+- **Fresh installs**: with no local vault yet, start from the first-run window's **Import vault…** instead of the File menu. The steps above apply, except the imported vault is enrolled to the hardware you select during setup and no `.before-import-*` backup is written (there is nothing to back up).
 
 ### Recovery sheet…
 Displays your vault's current **12-word recovery phrase** together with a scannable **QR code**.
@@ -147,6 +150,7 @@ Shows the enrolled certificates and configures application preferences saved to 
 | **Encryption** | Assigned at setup | Required | Wraps and unwraps record encryption keys. |
 | **Signing** | Assigned at setup | Required | Authorizes unlock and signs records and exports. |
 | **Recovery (optional)** | Assigned at setup | `None` | Receives a second key wrap on records and exports. If the configured public certificate is unavailable, restore it to the Windows Personal store before saving or exporting. |
+| **Post-quantum key** | Read-only | Fingerprint, `Not enrolled`, or `No vault yet` | The vault's ML-DSA signing-key fingerprint for confirming transfer archives. Vaults created where ML-DSA is unsupported show `Not enrolled`. |
 | **PIN cache minutes** | Integer `0`–`120` | `10` | How long verified 6-digit record PINs stay encrypted in locked memory during an unlocked session. Expiry erases entries in the background. Set `0` to disable caching and prompt on every open. Changing this clears the current cache. |
 | **Lock after idle minutes** | Integer `1`–`120` | `5` | Minutes of inactivity inside Vaultee before automatically locking and hiding to the tray. Cannot be disabled. |
 | **Password change limit (days)** | Integer `1`–`3650` | `30` | Maximum recommended age for passwords before they appear as overdue (or due soon) in **Password age report…** and the bottom-right tray alert. |
@@ -159,6 +163,7 @@ Click **Save** to apply and persist changes, or **Cancel** to discard.
 Re-encrypts every record in the vault to the enrolled **Encryption** and optional **Recovery** certificates, keeping your existing recovery phrase, record IDs, versions, and timestamps intact.
 - **Requirements**: Access to the old decryption/recovery key(s) and each record's 6-digit PIN. A cached PIN applies only to the original record and seal.
 - **Atomicity**: Runs as a single transaction; if cancelled or if any record fails, the existing vault remains completely unchanged.
+- **Post-quantum keys**: records are re-signed with the vault's enrolled PQ key; if its seed is unavailable, a fresh local key is enrolled instead and the old public key is retired for verification.
 
 ### Rotate recovery phrase…
 Generates a brand-new 12-word recovery phrase (vault master) and re-encrypts every record under the new phrase while preserving each record's own 6-digit PIN.
@@ -187,8 +192,9 @@ Opens the standalone **Create a strong password** generator dialog:
 ## 6. Items Menu & ListView Right-Click Context Menu
 
 All **Items** menu commands are also available by right-clicking the vault list.
-- When **no item is selected**, only **Add password** and **Add secure note** are enabled; selection-dependent actions (`View`, `Edit`, `Delete`, `Mark signing key compromised…`, `Copy username`, `Copy password / note`, `Change PIN…`) are disabled and **Unlock** is hidden.
-- When **an item is selected**, all item actions are enabled and **Unlock** appears in the right-click context menu, except **Change PIN…**, which additionally requires the item to be unlocked first.
+- When **no item is selected**, only **Add password** and **Add secure note** are enabled; selection-dependent actions (`View`, `Edit`, `Delete`, `Mark signing key compromised…`, `Copy username`, `Copy password / note`, `Change PIN…`, `Move to group`, `Remove from this group`) are disabled and **Unlock** is hidden.
+- When **one item is selected**, all item actions are enabled and **Unlock** appears in the right-click context menu, except **Change PIN…**, which additionally requires the item to be unlocked first, and **Remove from this group**, which additionally requires a group node to be selected in the sidebar.
+- When **several items are selected**, **Delete**, **Move to group**, and **Remove from this group** act on the whole selection; single-item actions (`View`, `Edit`, `Mark signing key compromised…`, `Copy username`, `Copy password / note`, `Change PIN…`, `Unlock`) are disabled.
 - When the vault is **locked**, the context menu cannot be opened.
 
 ### Add password
@@ -201,12 +207,14 @@ Opens the **Add password** dialog (screen-capture protected):
   - **Show** / **Hide**: Temporarily reveals the password for the configured **Show password timeout** (default 15 seconds) before automatically re-masking it.
   - **Copy**: Copies the password to the clipboard (30-second auto-clear, excluded from clipboard history/cloud sync).
 - **Notes** *(optional)*: Multiline notes field (press Enter for new lines).
+- **Tags** *(optional)*: Comma- or semicolon-separated group names (e.g., `Work, Lab`). Shown in the groups sidebar; up to 128 tags of 1024 characters each, without commas or semicolons inside a name.
 - **OK**: Prompts you to **Set record PIN**—enter and confirm a **6-digit numeric PIN** (`000000`–`999999`) for this item. A forgotten record PIN cannot be recovered.
 
 ### Add secure note
 Opens the **Add secure note** dialog (screen-capture protected):
 - **Title** *(required)*: Private title stored inside the encrypted payload (the list view shows only `Secure note` to keep note titles private).
 - **Content** *(required)*: Multiline secret note text.
+- **Tags** *(optional)*: Comma- or semicolon-separated group names, same rules as passwords.
 - **Copy**: Copies the note content to the clipboard (30-second auto-clear, excluded from history/cloud sync).
 - **OK**: Prompts you to set and confirm a **6-digit numeric PIN** for this note.
 
@@ -224,11 +232,11 @@ Opens the selected item in read-only **View password** or **View secure note** m
 ### Edit
 Opens the selected item in **Replace password** or **Edit secure note** mode.
 - Prompts for the item's 6-digit PIN if not already cached.
-- Lets you modify Name, App/URL, Username, Password (with **Generate…**, **Show**, **Copy**), or Notes/Content.
+- Lets you modify Name, App/URL, Username, Password (with **Generate…**, **Show**, **Copy**), Notes/Content, or Tags.
 - Saving (`OK`) reuses the record's existing 6-digit PIN automatically, increments the record version, and updates `Password changed` only if the password value actually changed.
 
 ### Delete
-Prompts for confirmation (`Yes` / `No`, defaulting to `No`), then removes the selected item from the active vault snapshot and clears any owned clipboard data.
+Prompts for confirmation (`Yes` / `No`, defaulting to `No`), then removes the selected item(s) from the active vault snapshot and clears any owned clipboard data.
 - **Note**: Logical deletion removes the record from the current `vault.vlt`; prior backups (`vault.vlt.previous`, `vault.vlt.before-import-*`) and exported `.vaultee` archives retain their historical copies until you delete or sanitize them separately.
 
 ### Mark signing key compromised…
@@ -249,6 +257,21 @@ Decrypts the selected item (prompting for its 6-digit PIN if not cached) and cop
 Replaces the selected item's 6-digit record PIN. Enabled only while the item is unlocked (its PIN is cached for the current seal); unlock the item first.
 - Prompts you to enter and confirm the new 6-digit PIN. The record is immediately re-encrypted (record version increments) and the new PIN is cached for the current seal.
 - The previous PIN stops working as soon as the change completes.
+
+### Move to group
+Replaces the selected entries' tags with one group, without asking for record PINs (only metadata changes; the sealed secrets are untouched and each record is re-signed over its new tags).
+- Choose an existing group from the submenu, or **New group…** to name one (up to 1024 characters, no commas or semicolons). The sidebar jumps to the new group.
+- Works on one or many selected entries from the **Items** menu or the right-click menu.
+
+### Remove from this group
+Removes the sidebar-selected group from the selected entries, keeping their other tags. Enabled only while a group node is selected in the sidebar. Entries left with no tags appear under **Ungrouped**.
+
+### Groups sidebar
+The left pane organizes entries by tag: **All Items**, **Ungrouped** (entries with no tags), and one node per group with entry counts. An entry with several tags appears under each of them, and the search box filters within the selected node. Right-click a group node for:
+- **New group…**: Names a group and moves the selected entries into it (select entries first).
+- **Rename…**: Renames the group on every entry that carries it.
+- **Delete…**: Asks for confirmation (defaulting to `No`), then removes the group from every entry that carries it; the entries themselves are kept and entries with no remaining tags become **Ungrouped**.
+- Groups are organizational only and never change unlock, PIN, recovery, or signing requirements. If production credentials need independent access controls, keep them in a separate vault with its own unlock and recovery setup.
 
 Use Vaultee's **Copy** buttons or item-menu actions. Record, generator, PIN and phrase fields block native copy, cut and context menus, including while a password is revealed. Type record PINs using the number row or numeric keypad. Record PIN fields block paste. Other editable secret fields support keyboard paste.
 - Copied secrets are marked with Windows clipboard exclusion formats (no Win+V history or cloud sync) and automatically cleared after **30 seconds**, on row selection change, on vault lock, or on exit—without overwriting anything another application copies in the meantime.
@@ -288,6 +311,7 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-*` | Encrypted pre-import backup created automatically before any vault import replaces the active vault. |
 | `%LOCALAPPDATA%\Vaultee\pin-lockout.dat` | DPAPI-protected per-record PIN failure counter and cooldown lockout state (hashed record keys only; excluded from `.vaultee` exports). |
 | `%LOCALAPPDATA%\Vaultee\pin-lockout.dat.initialized` | Marks a profile that has initialized retry state. Keep it with the protected retry file. |
+| `%LOCALAPPDATA%\Vaultee\pq-seed.dat` | DPAPI-protected post-quantum signing seed, bound to the active vault id (absent on vaults without PQ enrollment). Keep it with `vault.vlt`; without it the vault still opens, and the next save enrolls a fresh local key (retiring the old public key). |
 | `%LOCALAPPDATA%\Vaultee\local-settings.json` | Local preferences (selected certificate thumbprints, cache/lock/age/reveal timeouts, startup toggle). Contains no secrets. |
 
 > **Important**: `vault.vlt` is bound to your current Windows user profile via DPAPI. Copying `vault.vlt` directly to another computer or Windows account will not work—always use **File → Export encrypted vault…** and **File → Import encrypted vault…** to back up or transfer your vault.
@@ -295,10 +319,10 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 ### Transferring a Vault to Another Computer
 Remote account adoption, server sync, and legacy data migration are not part of Vaultee (any old client data from legacy installations is left untouched and is not automatically migrated). To move a vault to another Windows PC:
 1. Export an encrypted `.vaultee` archive from the source PC (**File → Export encrypted vault…**), and keep the matching encryption/recovery card, record PINs, and 12-word recovery phrase separately.
-2. Install Vaultee on the destination PC and select the matching encryption or recovery card. Keep a verified copy of the source's public signing certificate available for the import picker.
-3. Import the `.vaultee` file (**File → Import encrypted vault…**) and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
+2. Install Vaultee on the destination PC. On first launch, choose the destination hardware and **Import vault…** (or use **File → Import encrypted vault…** if a vault already exists there). Keep a verified copy of the source's public signing certificate available for the import picker. For a version 3 or 4 archive, also confirm the shown PQ fingerprint against the source computer's **Settings** fingerprint.
+3. Import the `.vaultee` file and enter the source recovery phrase. Individual records still require their original card/recovery key and 6-digit record PIN when opened.
 
-For a TPM-backed vault without a recovery card, use **File → Export portable vault (TPM)…** on the source PC instead of step 1, choosing the generated export code or your own password. On the destination PC, create that computer's own vault first (enrolling its TPM), then import the portable file: enter the export code/password when asked, followed by the source recovery phrase and each record PIN. Records are resealed to the destination TPM during import. Delete the portable file after verifying the import, and keep its code/password stored separately from the file at all times.
+For a TPM-backed vault without a recovery card, use **File → Export portable vault (TPM)…** on the source PC instead of step 1, choosing the generated export code or your own password. On the destination PC, import the portable file directly from first-run setup (choosing TPM-backed storage): enter the export code/password when asked, followed by the source recovery phrase and each record PIN. Records are resealed to the destination TPM during import. Delete the portable file after verifying the import, and keep its code/password stored separately from the file at all times.
 
 ### Backup Integrity & Damage Recovery
 - Normal saves flush a unique temporary file on the same volume before atomic replacement and retain `vault.vlt.previous`. Interrupted temporary files are never promoted automatically.
@@ -310,11 +334,11 @@ For a TPM-backed vault without a recovery card, use **File → Export portable v
 ## 9. Local Vault & Encrypted Transfer Formats (Technical Reference)
 
 ### Local Snapshot (`vault.vlt`)
-- The active vault file is a current-user Windows DPAPI blob containing a version-2 `LocalVaultSnapshot` JSON document with fields: `Version`, `Hardware`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`.
+- The active vault file is a current-user Windows DPAPI blob containing a version-2 `LocalVaultSnapshot` JSON document with fields: `Version`, `Hardware`, `Identity`, `Records`, `RevokedCopies`, `RevokedKeys`, `DeviceMaster`, `MasterVerifier`, and `Created`. PQ-enrolled identities additionally carry `PqSigningKeyId`, `PqSigningPublicKey` (base64 raw ML-DSA-65 key), and `RetiredPqSigningKeys` (up to 8).
 - `DeviceMaster` is an independently DPAPI-protected 16-byte vault-master entropy value.
 - `MasterVerifier` is `HMAC-SHA256(master, UTF-8("VAULTEE/MASTER-CHECK/1/" + vaultId))`, allowing Vaultee to validate recovery-phrase entry without decrypting record passwords.
 - Records use version-3 signed per-record AES-256-GCM seals with RSA-OAEP-SHA256 key wraps, 12-byte nonces, and 16-byte authentication tags. New records require the `pbkdf2-vault-v1` PIN KDF, combining the unwrapped card key, 6-digit PIN, and vault master.
-- Record authorship uses RSA-PSS-SHA256; vault identity retains the active signing key plus up to 8 historical public signing keys. Record ciphertext and signatures are copied unchanged during export/import. Secure-note titles and contents stay inside the encrypted record seal.
+- Record authorship uses RSA-PSS-SHA256; vault identity retains the active signing key plus up to 8 historical public signing keys. Records in PQ-enrolled vaults additionally carry a `PqSignature` slot with an ML-DSA-65 signature over the same signable bytes (RSA-only records keep byte-identical JSON with the slot omitted); both signatures must verify. Record ciphertext and signatures are copied unchanged during export/import. Secure-note titles and contents stay inside the encrypted record seal.
 
 ### Schema & Size Limits
 - JSON nesting depth is capped at **16**.
@@ -364,6 +388,14 @@ Same conventions as version 1 (little-endian `i32` lengths, bounds-checked befor
    - The trailing RSA-PSS-SHA256 signature covers every preceding byte and is verified before any password KDF or decryption, with the independently trusted source key only.
    - After decryption, the embedded signer must match the trusted signer and must not be revoked; every record is schema- and signature-verified; every wrap tag is verified before any record PIN is requested.
    - Import additionally requires the export secret and the recovery phrase, then reseals every record to the destination hardware: imported vaults contain no password-derived material. Version 1 readers reject version 2 files as an unsupported format, and vice versa.
+
+### Transfer Envelope Versions 3 and 4 (`.vaultee`, dual-signed)
+
+Version 3 extends the version 1 standard envelope and version 4 extends the version 2 portable envelope with post-quantum authentication. Layout deltas only:
+
+1. **Header**: magic `VAULTEE-EXPORT-3` (standard) or `VAULTEE-EXPORT-4` (portable), then the raw ML-DSA-65 public key bytes, then the version 1 (respectively 2) header, frames, and password/wrap sections unchanged. Frame AADs therefore bind the PQ key as part of the header hash.
+2. **Signatures**: the RSA-PSS-SHA256 signature covers every preceding byte including the PQ key (as in versions 1 and 2), followed by an ML-DSA-65 signature over the same bytes. Both must verify; size bounds come from the ML-DSA-65 parameter set, never from the file.
+3. **Trust**: the RSA key is the independently trusted signing certificate as before; the PQ key id must equal the fingerprint confirmed at import time, and the decrypted snapshot's PQ identity must match it. Version 1 and 2 readers reject version 3 and 4 files (and vice versa) as an unsupported format.
 
 ### Architecture & Validation Reference
 Vaultee's solution is split into `Vaultee.Core` (cryptography, signing, single-file storage, transfer framing, and reporting) and `Vaultee` (Windows Forms UI, session/tray lifecycle, and controller orchestration). For automated controller, UI, smart-card, and manual validation details, see the [test coverage and execution guide](../CLIENT/tests/README.md).

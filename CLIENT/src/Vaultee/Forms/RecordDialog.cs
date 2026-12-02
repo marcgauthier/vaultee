@@ -3,6 +3,7 @@ using System.Text;
 using System.Windows.Forms;
 using Vaultee.Core.Crypto;
 using Vaultee.Core.Models;
+using Vaultee.Core.Storage;
 
 using Vaultee.Services;
 
@@ -32,6 +33,9 @@ public sealed class RecordDialog : SecretForm
     private readonly SecretTextBox _txtUser = new() { Dock = DockStyle.Fill };
     private readonly SecretTextBox _txtPass = new() { Dock = DockStyle.Fill, UseSystemPasswordChar = true };
     private readonly SecretTextBox _txtNotes = new() { Dock = DockStyle.Fill, Multiline = true, AcceptsReturn = true, Height = 60 };
+    // Plain box: tags are organizational metadata shown in the
+    // sidebar, not secrets, so copy/paste stays available.
+    private readonly TextBox _txtTags = new() { Dock = DockStyle.Fill };
     private readonly Button _btnShow = new() { Text = "Show", Name = "InlineAction", Width = 62, AccessibleName = "Show password" };
     private readonly System.Windows.Forms.Timer _hideTimer = new();
     private bool _passwordVisible;
@@ -66,6 +70,7 @@ public sealed class RecordDialog : SecretForm
         _txtUser.AccessibleName = "Username";
         _txtPass.AccessibleName = _note ? "Title" : "Password";
         _txtNotes.AccessibleName = _note ? "Content" : "Notes";
+        _txtTags.AccessibleName = "Tags";
         _mode = mode;
         _original = record;
         _originalPasswordHash = record is null ? Array.Empty<byte>() : System.Security.Cryptography.SHA256.HashData(record.PasswordUtf8.Span);
@@ -82,7 +87,7 @@ public sealed class RecordDialog : SecretForm
         if (_note)
             Text = mode == RecordMode.Add ? "Add secure note" : mode == RecordMode.Edit ? "Edit secure note" : "View secure note";
         StartPosition = FormStartPosition.CenterParent;
-        ClientSize = new Size(576, (_note ? 480 : 560) + (hasCompromisedSigner ? 52 : 0));
+        ClientSize = new Size(576, (_note ? 480 : 560) + 34 + (hasCompromisedSigner ? 52 : 0));
         MinimizeBox = false;
         MaximizeBox = false;
 
@@ -149,6 +154,7 @@ public sealed class RecordDialog : SecretForm
             passwordRow.Controls.Add(btnCopy, 3, 0);
         }
 
+        int notesRow;
         if (_note)
         {
             _txtName.Text = "Secure note";
@@ -156,6 +162,8 @@ public sealed class RecordDialog : SecretForm
             _txtNotes.Height = 180;
             AddRow(grid, "Title:", _txtPass);
             AddRow(grid, "Content:", _txtNotes);
+            notesRow = grid.RowCount - 1;
+            AddRow(grid, "Tags:", _txtTags);
         }
         else
         {
@@ -164,6 +172,8 @@ public sealed class RecordDialog : SecretForm
             AddRow(grid, "Username:", _txtUser);
             AddRow(grid, "Password:", passwordRow);
             AddRow(grid, "Notes:", _txtNotes);
+            notesRow = grid.RowCount - 1;
+            AddRow(grid, "Tags:", _txtTags);
         }
 
         var bottom = FormAppearance.Actions();
@@ -178,7 +188,7 @@ public sealed class RecordDialog : SecretForm
 
         _txtNotes.ScrollBars = ScrollBars.Vertical;
         _txtNotes.MinimumSize = new Size(0, 96);
-        grid.RowStyles[grid.RowCount - 1] = new RowStyle(SizeType.Percent, 100);
+        grid.RowStyles[notesRow] = new RowStyle(SizeType.Percent, 100);
         _lblInfo.Visible = record is not null;
         _lblInfo.ForeColor = SystemInformation.HighContrast ? SystemColors.ControlText : FormAppearance.Muted;
         int infoRow = grid.RowCount++;
@@ -200,6 +210,7 @@ public sealed class RecordDialog : SecretForm
             _txtUser.Text = record.Username;
             _txtPass.Text = record.PasswordString();
             _txtNotes.Text = record.NotesString();
+            _txtTags.Text = TagNames.Join(record.Tags);
             _lblInfo.Text = $"Created {record.Created:yyyy-MM-dd} · " +
                 $"Password changed {record.PasswordChanged:yyyy-MM-dd}";
         }
@@ -210,6 +221,7 @@ public sealed class RecordDialog : SecretForm
             _txtUser.ReadOnly = true;
             _txtPass.ReadOnly = true;
             _txtNotes.ReadOnly = true;
+            _txtTags.ReadOnly = true;
         }
     }
 
@@ -247,6 +259,16 @@ public sealed class RecordDialog : SecretForm
             MessageBox.Show(this, _note ? "Title is required." : "Password is required.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             return;
         }
+        List<string> tags;
+        try
+        {
+            tags = TagNames.Parse(_txtTags.Text);
+        }
+        catch (ArgumentException)
+        {
+            MessageBox.Show(this, "Tags are too long or too many. Use comma-separated names up to 1024 characters each, at most 128 tags.", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
         SessionSecurity.RequireUnlocked();
         DateTimeOffset now = DateTimeOffset.UtcNow;
         using var entered = Vaultee.Core.Crypto.SecretBuffer.FromText(_txtPass.Text);
@@ -260,6 +282,7 @@ public sealed class RecordDialog : SecretForm
             Name = _txtName.Text.Trim(),
             Url = _txtUrl.Text.Trim(),
             Username = _txtUser.Text,
+            Tags = tags,
             Created = _original?.Created ?? now,
             PasswordChanged = passwordChanged ? now : _original!.PasswordChanged,
             Modified = now,

@@ -135,6 +135,13 @@ public sealed class CredentialFile
     {
         get; set;
     }
+    // Post-quantum companion signature. Null on RSA-only records;
+    // omitted from JSON then so those bytes stay stable.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CredentialSignature? PqSignature
+    {
+        get; set;
+    }
 }
 
 public sealed class RetiredSigningKey
@@ -160,9 +167,21 @@ public sealed class CredentialIdentity
     {
         get; set;
     }
+    // Enrolled post-quantum authorship key: raw FIPS 204 ML-DSA-65
+    // public key, base64. Null on RSA-only vaults (older files and
+    // vaults created where ML-DSA is unsupported); omitted from JSON
+    // then so those saves stay byte-stable.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PqSigningKeyId { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? PqSigningPublicKey { get; set; }
+    public List<RetiredSigningKey> RetiredPqSigningKeys { get; set; } = new();
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsSigningEnrolled => SigningKeyId.Length > 0;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsPqEnrolled => PqSigningKeyId is { Length: > 0 };
 }
 
 public sealed partial class CredentialStore
@@ -187,8 +206,8 @@ public sealed partial class CredentialStore
         return file.Version >= PinFileVersion;
     }
     private const string IdentityFileName = "identity.json";
-    private const int MaxTags = 128;
-    private const int MaxTagChars = 1024;
+    // Tag limits live on TagNames so every write path shares them;
+    // the checks below stay at this boundary and trust no caller.
     private const int MaxStampChars = 64;
 
     // Case-insensitive reads keep pre-migration files (PascalCase
@@ -238,9 +257,11 @@ public sealed partial class CredentialStore
         return file;
     }
 
-    // Canonical bytes covered by the authorship signature: the inner
-    // payload with the signature nulled and the remote version zeroed.
-    // No validation here; callers pass parsed or about-to-save files.
+    // Canonical bytes covered by the authorship signatures: the inner
+    // payload with both signature slots nulled and the remote version
+    // zeroed. Both the RSA and the PQ signature cover these same
+    // bytes. No validation here; callers pass parsed or about-to-save
+    // files.
     internal static byte[] SignableJson(CredentialFile file)
     {
         ArgumentNullException.ThrowIfNull(file);
@@ -252,6 +273,7 @@ public sealed partial class CredentialStore
             Metadata = file.Metadata,
             Sealed = file.Sealed,
             Signature = null,
+            PqSignature = null,
         };
         return JsonSerializer.SerializeToUtf8Bytes(snap, JsonOptions);
     }
@@ -286,13 +308,13 @@ public sealed partial class CredentialStore
         RequireText(m.Name, Pwv2Limits.MaxNameField, "name");
         RequireText(m.Url, Pwv2Limits.MaxNameField, "url");
         RequireText(m.Username, Pwv2Limits.MaxNameField, "username");
-        if (m.Tags is null || m.Tags.Count > MaxTags)
+        if (m.Tags is null || m.Tags.Count > TagNames.MaxTags)
         {
             throw new ArgumentException("Bad tags.");
         }
         foreach (string tag in m.Tags)
         {
-            if (tag is null || tag.Length > MaxTagChars)
+            if (tag is null || tag.Length > TagNames.MaxTagChars)
             {
                 throw new ArgumentException("Bad tag.");
             }
@@ -348,6 +370,18 @@ public sealed partial class CredentialStore
             throw new ArgumentException("Bad signature algorithm.");
         }
         RequireBase64(sig.Sig, 256, 512, "signature");
+        if (file.PqSignature is { } pq)
+        {
+            if (!StrictJson.IsLowerHex(pq.KeyId, 64))
+            {
+                throw new ArgumentException("Bad PQ signature key id.");
+            }
+            if (!pq.Algorithm.Equals(PqSignatures.AlgorithmMLDsa65, StringComparison.Ordinal))
+            {
+                throw new ArgumentException("Bad PQ signature algorithm.");
+            }
+            RequireBase64(pq.Sig, PqSignatures.SignatureSizeInBytes, PqSignatures.SignatureSizeInBytes, "PQ signature");
+        }
     }
 
     private static void RequireText(string value, int maxUtf8, string field)

@@ -17,6 +17,7 @@ public sealed class AppController : IDisposable
     public AppSettings Settings { get; }
     public LocalVaultStore Store { get; }
     public PinLockoutStore PinLockout { get; }
+    internal PqSeedStore PqSeeds { get; }
     public SecretOperationLease Lease => SecretOperationLease.Process;
     public X509Certificate2? EncCert { get; private set; }
     public X509Certificate2? SignCert { get; private set; }
@@ -31,6 +32,8 @@ public sealed class AppController : IDisposable
     private readonly object tpmGate = new();
     private CngKey? tpmKey;
     private string? tpmThumbprint;
+    private readonly object pqGate = new();
+    private MLDsa? pqKey;
     private readonly PkiCertificateReminders pkiReminders;
     private VaultHardwareBinding? reminderBinding;
     internal bool RequiresHardwareEnrollment { get; }
@@ -68,8 +71,10 @@ public sealed class AppController : IDisposable
         Store = new LocalVaultStore(Path.Combine(directory, "vault.vlt"), protector, requireHardware);
         pkiReminders = new(directory);
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
+        PqSeeds = new PqSeedStore(Path.Combine(directory, "pq-seed.dat"), protector);
         SessionSecurity.ClearingSecrets += pins.Clear;
         SessionSecurity.ClearingSecrets += ClearTpmKey;
+        SessionSecurity.ClearingSecrets += ClearPqKey;
     }
 
     public void SaveSettings()
@@ -393,6 +398,21 @@ public sealed class AppController : IDisposable
             };
             v.MasterVerifier = LocalVaultStore.Verifier(entropy, v.Identity.VaultId);
             Store.SetMaster(v, entropy);
+            if (PqSignatures.IsSupported)
+            {
+                MLDsa? fresh = EnsurePqEnrollmentKey();
+                try
+                {
+                    PersistPqEnrollment(v.Identity.VaultId);
+                    v.Identity.PqSigningKeyId = PqSignatures.SigningKeyIdForMLDsa(fresh);
+                    v.Identity.PqSigningPublicKey = Convert.ToBase64String(fresh.ExportMLDsaPublicKey());
+                }
+                catch
+                {
+                    ClearPqKey();
+                    throw;
+                }
+            }
             string phrase = VaultMnemonic.ToPhrase(entropy);
             Store.Save(v);
             return phrase;
@@ -449,7 +469,9 @@ public sealed class AppController : IDisposable
         return null;
     }
 
-    internal string CreateCardVault()
+    internal string CreateCardVault() => CreateVault(RequireCardEnrollment());
+
+    internal VaultHardwareBinding RequireCardEnrollment()
     {
         RequireCardKeys();
         RequireUsbCard();
@@ -460,10 +482,24 @@ public sealed class AppController : IDisposable
             CertificateSelector.SigningKeyIdForCertificate(RecoveryCert) == CertificateSelector.SigningKeyIdForCertificate(EncCert!) ||
             CertificateSelector.SigningKeyIdForCertificate(RecoveryCert) == CertificateSelector.SigningKeyIdForCertificate(SignCert!)))
             throw new InvalidOperationException("Select an independent PKI recovery certificate.");
-        return CreateVault(new(VaultHardwareBinding.Card, EncCert!.Thumbprint, SignCert!.Thumbprint, Settings.RecoveryThumbprint, null));
+        return new(VaultHardwareBinding.Card, EncCert!.Thumbprint, SignCert!.Thumbprint, Settings.RecoveryThumbprint, null);
     }
 
     internal string CreateTpmVault(SecretBuffer pin)
+    {
+        var binding = PrepareTpmEnrollment(pin);
+        try
+        {
+            return CreateVault(binding);
+        }
+        catch
+        {
+            DiscardTpmEnrollment(binding);
+            throw;
+        }
+    }
+
+    internal VaultHardwareBinding PrepareTpmEnrollment(SecretBuffer pin)
     {
         using var operation = SessionSecurity.BeginOperation(out var session);
         if (Store.Exists)
@@ -484,7 +520,7 @@ public sealed class AppController : IDisposable
             ReloadCertificates();
             if (!SessionSecurity.TryRunWhileCurrent(session, () => SetTpmKey(key, certificate.Thumbprint)))
                 throw new OperationCanceledException();
-            return CreateVault(new(VaultHardwareBinding.Tpm, certificate.Thumbprint, certificate.Thumbprint, Settings.RecoveryThumbprint, name));
+            return new(VaultHardwareBinding.Tpm, certificate.Thumbprint, certificate.Thumbprint, Settings.RecoveryThumbprint, name);
         }
         catch
         {
@@ -501,6 +537,26 @@ public sealed class AppController : IDisposable
             throw;
         }
         finally { certificate?.Dispose(); }
+    }
+
+    internal void DiscardTpmEnrollment(VaultHardwareBinding binding)
+    {
+        if (binding.Mode != VaultHardwareBinding.Tpm || Store.Exists)
+            throw new InvalidOperationException("No pending TPM enrollment to discard.");
+        ClearTpmKey();
+        using (var store = new X509Store(StoreName.My, StoreLocation.CurrentUser))
+        {
+            store.Open(OpenFlags.ReadWrite);
+            using var doomed = store.Certificates.Find(X509FindType.FindByThumbprint, binding.Signing, false)
+                .OfType<X509Certificate2>().FirstOrDefault();
+            if (doomed is not null)
+                store.Remove(doomed);
+        }
+        if (binding.TpmKeyName is not null)
+            TpmVaultKey.DeleteOwnedKey(binding.TpmKeyName);
+        Settings.EncThumbprint = null;
+        Settings.SignThumbprint = null;
+        ReloadCertificates();
     }
 
     internal void VerifyTpmUnlock(SecretBuffer pin, CancellationToken attempt)
@@ -539,6 +595,68 @@ public sealed class AppController : IDisposable
         {
             tpmKey?.Dispose();
             tpmKey = null;
+        }
+    }
+
+    private void ClearPqKey()
+    {
+        lock (pqGate)
+        {
+            pqKey?.Dispose();
+            pqKey = null;
+        }
+    }
+
+    // The vault's enrolled PQ signing key, loading the DPAPI-bound
+    // seed on first use. Vaults without PQ enrollment fail here;
+    // callers check the identity first when RSA-only is acceptable.
+    internal MLDsa PqSigningKey()
+    {
+        PqSignatures.RequireSupported();
+        lock (pqGate)
+        {
+            if (pqKey is not null)
+                return pqKey;
+            var vault = Store.Load();
+            if (!vault.Identity.IsPqEnrolled)
+                throw new InvalidOperationException("This vault has no PQ signing key.");
+            using var seed = PqSeeds.Load(vault.Identity.VaultId);
+            var key = MLDsa.ImportMLDsaPrivateSeed(PqSignatures.Algorithm, seed.Span);
+            if (PqSignatures.SigningKeyIdForMLDsa(key) != vault.Identity.PqSigningKeyId)
+            {
+                key.Dispose();
+                throw new CryptographicException("PQ seed does not match the enrolled vault key.");
+            }
+            pqKey = key;
+            return key;
+        }
+    }
+
+    // Enrollment-time PQ key: generates and caches when absent. Used
+    // by creation and fresh import before any seed is persisted.
+    internal MLDsa EnsurePqEnrollmentKey()
+    {
+        lock (pqGate)
+        {
+            return pqKey ??= PqSignatures.GenerateKey();
+        }
+    }
+
+    internal void PersistPqEnrollment(string vaultId)
+    {
+        lock (pqGate)
+        {
+            if (pqKey is null)
+                throw new InvalidOperationException("No PQ enrollment key to persist.");
+            byte[] seed = pqKey.ExportMLDsaPrivateSeed();
+            try
+            {
+                PqSeeds.Save(vaultId, seed);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(seed);
+            }
         }
     }
 
@@ -727,7 +845,19 @@ public sealed class AppController : IDisposable
         };
         try
         {
-            return CheckedOpen(component, context, lease, candidates, master, exportCardKey);
+            // Tags ride the signature-verified file metadata, not the
+            // sealed plaintext; copy them onto the opened record.
+            var opened = CheckedOpen(component, context, lease, candidates, master, exportCardKey);
+            try
+            {
+                opened.Tags = new List<string>(f.Metadata.Tags);
+                return opened;
+            }
+            catch
+            {
+                opened.Dispose();
+                throw;
+            }
         }
         finally
         {
@@ -781,6 +911,7 @@ public sealed class AppController : IDisposable
                 using var master = Store.Master(v);
                 using RSA wrap = EncCert!.GetRSAPublicKey()!;
                 using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+                MLDsa? pq = PqKeyForSeal(v);
                 var component = RecordCrypto.SealRecord(input, v.Identity.UserId, v.Identity.VaultId, wrap, CertificateSelector.KeyIdForCertificate(EncCert!), recovery, RecoveryCert is null ? null : CertificateSelector.KeyIdForCertificate(RecoveryCert), master);
                 try
                 {
@@ -798,13 +929,13 @@ public sealed class AppController : IDisposable
                             Name = input.Name,
                             Url = input.Url,
                             Username = input.Username,
-                            Tags = old?.Metadata.Tags ?? new(),
+                            Tags = input.Tags is null ? (old?.Metadata.Tags ?? new()) : TagNames.Normalize(input.Tags),
                             Created = input.Created.ToString("O"),
                             Modified = input.Modified.ToString("O"),
                             PasswordChanged = input.PasswordChanged.ToString("O")
                         }
                     };
-                    CredentialSigner.Sign(f, sign);
+                    CredentialSigner.SignDual(f, sign, pq);
                     if (old is not null)
                         v.Records.Remove(old);
                     v.Records.Add(f);
@@ -825,17 +956,158 @@ public sealed class AppController : IDisposable
         }
     }
 
-    public void Delete(string id)
+    public void Delete(string id) => DeleteRecords([id]);
+
+    public void DeleteRecords(IReadOnlyList<string> ids)
     {
+        ArgumentNullException.ThrowIfNull(ids);
         using var operation = SessionSecurity.BeginOperation();
         string? vaultId = null;
+        var wanted = new HashSet<string>(ids, StringComparer.Ordinal);
         Store.Update(v =>
         {
             vaultId = v.Identity.VaultId;
-            v.Records.RemoveAll(r => r.RecordId == id);
+            v.Records.RemoveAll(r => wanted.Contains(r.RecordId));
         });
         if (!string.IsNullOrEmpty(vaultId))
-            PinLockout.RemoveRecord(vaultId, id);
+            foreach (string id in wanted)
+                PinLockout.RemoveRecord(vaultId, id);
+    }
+
+    // Replace the tags of several records without touching their
+    // seals. Only Metadata.Tags changes: the version and stamps stay
+    // put because the sealed plaintext binds them (RecordCrypto
+    // rejects any mismatch on open), while each touched record gets
+    // fresh authorship signatures over its new tags (RSA plus the
+    // vault PQ key when enrolled). Records signed by a revoked key
+    // are refused: re-signing them would silently launder a
+    // compromised signer's copy under the active key and break its
+    // pinned copy. The whole batch is atomic.
+    public void SetRecordTags(IReadOnlyList<string> recordIds, IReadOnlyList<string> tags)
+    {
+        ArgumentNullException.ThrowIfNull(recordIds);
+        ArgumentNullException.ThrowIfNull(tags);
+        List<string> normalized = TagNames.Normalize(tags);
+        using var operation = BeginCertificateWrite(signingOnly: true);
+        Store.Update(v =>
+        {
+            using RSA sign = ActiveSigningKey(v);
+            MLDsa? pq = v.Identity.IsPqEnrolled ? PqSigningKey() : null;
+            var wanted = new HashSet<string>(recordIds, StringComparer.Ordinal);
+            foreach (var record in v.Records.Where(r => wanted.Contains(r.RecordId)))
+            {
+                SecretActionContext.Check();
+                RequireTaggable(v, record);
+                record.Metadata.Tags = new List<string>(normalized);
+                CredentialSigner.SignDual(record, sign, pq);
+            }
+        });
+        SecretActionContext.Check();
+    }
+
+    // Rename one group across the vault: every record carrying the
+    // old tag (any casing) gets the new tag instead. Records that
+    // already carry the new tag simply lose the old one. Atomic, and
+    // revoked-signer records fail the batch closed.
+    public void RenameTag(string oldTag, string newTag)
+    {
+        ArgumentNullException.ThrowIfNull(oldTag);
+        ArgumentNullException.ThrowIfNull(newTag);
+        string replacement = TagNames.Normalize([newTag]).SingleOrDefault()
+            ?? throw new ArgumentException("New group name is empty.");
+        using var operation = BeginCertificateWrite(signingOnly: true);
+        Store.Update(v =>
+        {
+            using RSA sign = ActiveSigningKey(v);
+            MLDsa? pq = v.Identity.IsPqEnrolled ? PqSigningKey() : null;
+            foreach (var record in v.Records.Where(r => r.Metadata.Tags.Contains(oldTag, StringComparer.OrdinalIgnoreCase)))
+            {
+                SecretActionContext.Check();
+                RequireTaggable(v, record);
+                var tags = record.Metadata.Tags
+                    .Where(t => !t.Equals(oldTag, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                if (!tags.Contains(replacement, StringComparer.OrdinalIgnoreCase))
+                    tags.Add(replacement);
+                record.Metadata.Tags = TagNames.Normalize(tags);
+                CredentialSigner.SignDual(record, sign, pq);
+            }
+        });
+        SecretActionContext.Check();
+    }
+
+    // Remove one group from every record that carries it (any
+    // casing). Records left with no tags become Ungrouped. Atomic,
+    // and revoked-signer records fail the batch closed.
+    public void DeleteTag(string tag)
+    {
+        ArgumentNullException.ThrowIfNull(tag);
+        using var operation = BeginCertificateWrite(signingOnly: true);
+        Store.Update(v =>
+        {
+            using RSA sign = ActiveSigningKey(v);
+            MLDsa? pq = v.Identity.IsPqEnrolled ? PqSigningKey() : null;
+            foreach (var record in v.Records.Where(r => r.Metadata.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)))
+            {
+                SecretActionContext.Check();
+                RequireTaggable(v, record);
+                record.Metadata.Tags = record.Metadata.Tags
+                    .Where(t => !t.Equals(tag, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                CredentialSigner.SignDual(record, sign, pq);
+            }
+        });
+        SecretActionContext.Check();
+    }
+
+    // Remove one tag from the given records (any casing),
+    // leaving their other tags alone. Atomic; revoked-signer
+    // records fail the batch closed.
+    public void RemoveRecordTag(IReadOnlyList<string> recordIds, string tag)
+    {
+        ArgumentNullException.ThrowIfNull(recordIds);
+        ArgumentNullException.ThrowIfNull(tag);
+        using var operation = BeginCertificateWrite(signingOnly: true);
+        Store.Update(v =>
+        {
+            using RSA sign = ActiveSigningKey(v);
+            MLDsa? pq = v.Identity.IsPqEnrolled ? PqSigningKey() : null;
+            var wanted = new HashSet<string>(recordIds, StringComparer.Ordinal);
+            foreach (var record in v.Records.Where(r => wanted.Contains(r.RecordId) && r.Metadata.Tags.Contains(tag, StringComparer.OrdinalIgnoreCase)))
+            {
+                SecretActionContext.Check();
+                RequireTaggable(v, record);
+                record.Metadata.Tags = record.Metadata.Tags
+                    .Where(t => !t.Equals(tag, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                CredentialSigner.SignDual(record, sign, pq);
+            }
+        });
+        SecretActionContext.Check();
+    }
+
+    private RSA ActiveSigningKey(LocalVaultSnapshot vault)
+    {
+        if (!CertificatesReady)
+            throw new InvalidOperationException("Certificates unavailable.");
+        var sign = PrivateKey(SignCert) ?? throw new CryptographicException("Signing key unavailable.");
+        try
+        {
+            if (CertificateSelector.SigningKeyIdForRsa(sign) != vault.Identity.SigningKeyId || vault.RevokedKeys.Contains(vault.Identity.SigningKeyId))
+                throw new InvalidOperationException("Select the active non-revoked signing certificate.");
+            return sign;
+        }
+        catch
+        {
+            sign.Dispose();
+            throw;
+        }
+    }
+
+    private static void RequireTaggable(LocalVaultSnapshot vault, CredentialFile record)
+    {
+        if (vault.RevokedKeys.Contains(record.Signature!.KeyId))
+            throw new InvalidOperationException("Records from a revoked signer cannot be retagged. Renew or replace them first.");
     }
 
     public string RecoveryPhrase()
@@ -853,7 +1125,9 @@ public sealed class AppController : IDisposable
         using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
         using RSA sign = PrivateKey(SignCert) ?? throw new InvalidOperationException("Signing key missing.");
         using RSA? recovery = OpenConfiguredRecoveryPublicKey();
-        VaultTransfer.Export(path, Store.Load(), enc, sign, recovery);
+        var vault = Store.Load();
+        MLDsa? pq = vault.Identity.IsPqEnrolled ? PqSigningKey() : null;
+        VaultTransfer.Export(path, vault, enc, sign, recovery, pq);
     }
 
     public LocalVaultSnapshot ReadImport(string path) => ReadImport(path,
@@ -886,54 +1160,99 @@ public sealed class AppController : IDisposable
         }
     }
 
+    internal LocalVaultSnapshot ReadImportV3(string path, X509Certificate2 sourceSigner, string expectedPqKeyId, X509Certificate2? sourceCard = null)
+    {
+        RequireSelectedKeyMonitoring();
+        using var operation = SessionSecurity.BeginOperation();
+        using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
+        VaultSignatures.RequireRsaSize(sign.KeySize);
+        if (sourceCard is not null)
+        {
+            if (!IsCardCertificate(sourceCard))
+                throw new CryptographicException("The selected import recipient must be a PKI card.");
+            RequireKeyMonitoring(sourceCard);
+            using RSA key = sourceCard.GetRSAPrivateKey() ?? throw new CryptographicException("The source card is unavailable.");
+            return VaultTransfer.ReadV3(path, key, sign, expectedPqKeyId);
+        }
+        try
+        {
+            using RSA key = PrivateKey(EncCert) ?? throw new CryptographicException("Decryption key missing.");
+            return VaultTransfer.ReadV3(path, key, sign, expectedPqKeyId);
+        }
+        catch (CryptographicException)when (RecoveryCert is not null)
+        {
+            RequireKeyMonitoring(RecoveryCert);
+            using RSA recovery = RecoveryCert.GetRSAPrivateKey() ?? throw new InvalidOperationException();
+            return VaultTransfer.ReadV3(path, recovery, sign, expectedPqKeyId);
+        }
+    }
+
+    private static void ValidateImportCandidate(LocalVaultSnapshot candidate, SecretBuffer master)
+    {
+        LocalVaultStore.Validate(candidate);
+        if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
+            master.Length != VaultMnemonic.EntropyBytes ||
+            !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
+            throw new CryptographicException("The archive or recovery phrase is invalid.");
+    }
+
     public void Import(LocalVaultSnapshot candidate, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null)
     {
         RequireSelectedKeyMonitoring();
-        if (RequiresHardwareEnrollment)
+        try
         {
-            using var operation = BeginCertificateWrite();
-            LocalVaultStore.Validate(candidate);
-            if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
-                master.Length != VaultMnemonic.EntropyBytes ||
-                !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
-                throw new CryptographicException("The archive or recovery phrase is invalid.");
-            using var lease = Lease.Acquire();
-            using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
-            using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
-            using RSA? recovery = OpenConfiguredRecoveryPublicKey();
-            string signer = CertificateSelector.SigningKeyIdForRsa(sign);
-            Store.Import(candidate, master.Span, previous =>
+            if (RequiresHardwareEnrollment)
             {
-                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer))
-                    throw new CryptographicException("The enrolled signing authority is unavailable.");
-            }, previous =>
-            {
-                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer) ||
-                    candidate.RevokedKeys.Contains(signer))
-                    throw new CryptographicException("The destination signer cannot authorize this restore.");
-                if (candidate.Identity.SigningKeyId != signer)
+                using var operation = BeginCertificateWrite();
+                ValidateImportCandidate(candidate, master);
+                using var lease = Lease.Acquire();
+                using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+                using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+                using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+                string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+                var previousVault = Store.Exists ? Store.Load() : null;
+                MLDsa? pq = PqKeyForImport(previousVault, candidate);
+                Store.Import(candidate, master.Span, previous =>
                 {
-                    candidate.Identity.RetiredSigningKeys.RemoveAll(key => key.KeyId == signer);
-                    if (candidate.Identity.RetiredSigningKeys.Count >= 8)
-                        throw new InvalidDataException("Signing history limit reached.");
-                    candidate.Identity.RetiredSigningKeys.Add(new RetiredSigningKey
+                    if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer))
+                        throw new CryptographicException("The enrolled signing authority is unavailable.");
+                }, previous =>
+                {
+                    if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer) ||
+                        candidate.RevokedKeys.Contains(signer))
+                        throw new CryptographicException("The destination signer cannot authorize this restore.");
+                    if (candidate.Identity.SigningKeyId != signer)
                     {
-                        KeyId = candidate.Identity.SigningKeyId,
-                        PublicKey = candidate.Identity.SigningPublicKey,
-                        RetiredAt = DateTimeOffset.UtcNow.ToString("O")
-                    });
-                    candidate.Identity.SigningKeyId = signer;
-                    candidate.Identity.SigningPublicKey = Convert.ToBase64String(sign.ExportSubjectPublicKeyInfo());
-                }
-                ResealRecords(candidate, master, master, lease, wrap, sign, recovery);
-                candidate.Hardware = previous.Hardware;
-                candidate.Version = previous.Version;
-            });
+                        candidate.Identity.RetiredSigningKeys.RemoveAll(key => key.KeyId == signer);
+                        if (candidate.Identity.RetiredSigningKeys.Count >= 8)
+                            throw new InvalidDataException("Signing history limit reached.");
+                        candidate.Identity.RetiredSigningKeys.Add(new RetiredSigningKey
+                        {
+                            KeyId = candidate.Identity.SigningKeyId,
+                            PublicKey = candidate.Identity.SigningPublicKey,
+                            RetiredAt = DateTimeOffset.UtcNow.ToString("O")
+                        });
+                        candidate.Identity.SigningKeyId = signer;
+                        candidate.Identity.SigningPublicKey = Convert.ToBase64String(sign.ExportSubjectPublicKeyInfo());
+                    }
+                    if (pq is not null)
+                        AdoptDestinationPqSigner(candidate, pq);
+                    ResealRecords(candidate, master, master, lease, wrap, sign, recovery, pq);
+                    candidate.Hardware = previous.Hardware;
+                    candidate.Version = previous.Version;
+                });
+                if (pq is not null)
+                    PersistPqEnrollment(candidate.Identity.VaultId);
+            }
+            else
+            {
+                using var operation = SessionSecurity.BeginOperation();
+                Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
+            }
         }
-        else
+        finally
         {
-            using var operation = SessionSecurity.BeginOperation();
-            Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
+            ClearPqKey();
         }
         pins.Clear();
     }
@@ -949,7 +1268,8 @@ public sealed class AppController : IDisposable
         using RSA enc = EncCert?.GetRSAPublicKey() ?? throw new InvalidOperationException("Encryption certificate missing.");
         using RSA sign = PrivateKey(SignCert) ?? throw new InvalidOperationException("Signing key missing.");
         using RSA? recovery = OpenConfiguredRecoveryPublicKey();
-        VaultTransfer.ExportPortable(path, vault, enc, sign, recovery, OpenPrivateKey, exportSecret, kind);
+        MLDsa? pq = vault.Identity.IsPqEnrolled ? PqSigningKey() : null;
+        VaultTransfer.ExportPortable(path, vault, enc, sign, recovery, OpenPrivateKey, exportSecret, kind, pq);
     }
 
     internal PortableArchive ReadPortableImport(string path, X509Certificate2 sourceSigner, SecretBuffer exportSecret)
@@ -961,62 +1281,130 @@ public sealed class AppController : IDisposable
         return VaultTransfer.ReadPortable(path, exportSecret, sign);
     }
 
+    internal PortableArchive ReadPortableImportV4(string path, X509Certificate2 sourceSigner, SecretBuffer exportSecret, string expectedPqKeyId)
+    {
+        RequireSelectedKeyMonitoring();
+        using var operation = SessionSecurity.BeginOperation();
+        using RSA sign = sourceSigner.GetRSAPublicKey() ?? throw new CryptographicException("The source signing certificate must use RSA.");
+        VaultSignatures.RequireRsaSize(sign.KeySize);
+        return VaultTransfer.ReadPortableV4(path, exportSecret, sign, expectedPqKeyId);
+    }
+
     public void ImportPortable(PortableArchive archive, SecretBuffer master, Func<SecretBuffer?>? readCurrentVaultPhrase = null, SecretOperationLease.Lease? lease = null)
     {
         RequireSelectedKeyMonitoring();
         var candidate = archive.Snapshot;
-        if (RequiresHardwareEnrollment)
+        try
         {
-            using var operation = BeginCertificateWrite();
-            LocalVaultStore.Validate(candidate);
-            if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
-                master.Length != VaultMnemonic.EntropyBytes ||
-                !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
-                throw new CryptographicException("The archive or recovery phrase is invalid.");
-            using var held = Lease.Acquire();
-            using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
-            using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
-            using RSA? recovery = OpenConfiguredRecoveryPublicKey();
-            string signer = CertificateSelector.SigningKeyIdForRsa(sign);
-            Store.Import(candidate, master.Span, previous =>
+            if (RequiresHardwareEnrollment)
             {
-                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer))
-                    throw new CryptographicException("The enrolled signing authority is unavailable.");
-            }, previous =>
+                using var operation = BeginCertificateWrite();
+                ValidateImportCandidate(candidate, master);
+                using var held = Lease.Acquire();
+                using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+                using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+                using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+                string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+                var previousVault = Store.Exists ? Store.Load() : null;
+                MLDsa? pq = PqKeyForImport(previousVault, candidate);
+                Store.Import(candidate, master.Span, previous =>
+                {
+                    if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer))
+                        throw new CryptographicException("The enrolled signing authority is unavailable.");
+                }, previous =>
+                {
+                    if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer) ||
+                        candidate.RevokedKeys.Contains(signer))
+                        throw new CryptographicException("The destination signer cannot authorize this restore.");
+                    AdoptDestinationSigner(candidate, sign, signer);
+                    if (pq is not null)
+                        AdoptDestinationPqSigner(candidate, pq);
+                    ResealRecords(candidate, master, master, held, wrap, sign, recovery, pq, archive);
+                    candidate.Hardware = previous.Hardware;
+                    candidate.Version = previous.Version;
+                });
+                if (pq is not null)
+                    PersistPqEnrollment(candidate.Identity.VaultId);
+            }
+            else
             {
-                if (previous.Identity.SigningKeyId != signer || previous.RevokedKeys.Contains(signer) ||
-                    candidate.RevokedKeys.Contains(signer))
-                    throw new CryptographicException("The destination signer cannot authorize this restore.");
-                AdoptDestinationSigner(candidate, sign, signer);
-                ResealRecords(candidate, master, master, held, wrap, sign, recovery, archive);
-                candidate.Hardware = previous.Hardware;
-                candidate.Version = previous.Version;
-            });
+                using var operation = SessionSecurity.BeginOperation();
+                using var owned = lease is null ? Lease.Acquire() : null;
+                var previousVault = Store.Exists ? Store.Load() : null;
+                MLDsa? pq = PqKeyForImport(previousVault, candidate);
+                AdoptPortableCandidate(archive, master, lease ?? owned!, pq);
+                Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
+                if (pq is not null)
+                    PersistPqEnrollment(candidate.Identity.VaultId);
+            }
         }
-        else
+        finally
         {
-            using var operation = SessionSecurity.BeginOperation();
-            using var owned = lease is null ? Lease.Acquire() : null;
-            AdoptPortableCandidate(archive, master, lease ?? owned!);
-            Store.Import(candidate, master.Span, previous => AuthorizeTrustChange(previous, readCurrentVaultPhrase));
+            ClearPqKey();
         }
         pins.Clear();
     }
 
-    private void AdoptPortableCandidate(PortableArchive archive, SecretBuffer master, SecretOperationLease.Lease lease)
+    internal void ImportFresh(LocalVaultSnapshot candidate, SecretBuffer master, VaultHardwareBinding hardware) =>
+        ImportFreshHardware(candidate, master, hardware, null);
+
+    internal void ImportFreshPortable(PortableArchive archive, SecretBuffer master, VaultHardwareBinding hardware) =>
+        ImportFreshHardware(archive.Snapshot, master, hardware, archive);
+
+    private void ImportFreshHardware(LocalVaultSnapshot candidate, SecretBuffer master, VaultHardwareBinding hardware, PortableArchive? portable)
+    {
+        if (!RequiresHardwareEnrollment)
+            throw new InvalidOperationException("Fresh hardware import requires hardware enrollment.");
+        if (Store.Exists)
+            throw new InvalidOperationException("Vault already exists.");
+        if (!string.Equals(Settings.EncThumbprint, hardware.Encryption, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Settings.SignThumbprint, hardware.Signing, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Settings.RecoveryThumbprint, hardware.Recovery, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The hardware enrollment changed during import.");
+        RequireSelectedKeyMonitoring();
+        using var operation = BeginCertificateWrite();
+        ValidateImportCandidate(candidate, master);
+        MLDsa? pq = null;
+        if (PqSignatures.IsSupported)
+            pq = EnsurePqEnrollmentKey();
+        else if (candidate.Identity.IsPqEnrolled)
+            throw new InvalidOperationException("ML-DSA signatures are not supported on this computer.");
+        using var lease = Lease.Acquire();
+        using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
+        using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
+        using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+        string signer = CertificateSelector.SigningKeyIdForRsa(sign);
+        try
+        {
+            AdoptDestinationSigner(candidate, sign, signer);
+            if (pq is not null)
+                AdoptDestinationPqSigner(candidate, pq);
+            ResealRecords(candidate, master, master, lease, wrap, sign, recovery, pq, portable);
+            candidate.Hardware = hardware;
+            candidate.Version = 2;
+            Store.Import(candidate, master.Span);
+            if (pq is not null)
+                PersistPqEnrollment(candidate.Identity.VaultId);
+        }
+        finally
+        {
+            ClearPqKey();
+        }
+        pins.Clear();
+    }
+
+    private void AdoptPortableCandidate(PortableArchive archive, SecretBuffer master, SecretOperationLease.Lease lease, MLDsa? pq)
     {
         var candidate = archive.Snapshot;
-        LocalVaultStore.Validate(candidate);
-        if (candidate.Hardware is not null || candidate.DeviceMaster.Length != 0 ||
-            master.Length != VaultMnemonic.EntropyBytes ||
-            !CryptographicOperations.FixedTimeEquals(LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId), candidate.MasterVerifier))
-            throw new CryptographicException("The archive or recovery phrase is invalid.");
+        ValidateImportCandidate(candidate, master);
         using RSA sign = PrivateKey(SignCert) ?? throw new CryptographicException("The enrolled signing key is unavailable.");
         using RSA wrap = EncCert?.GetRSAPublicKey() ?? throw new CryptographicException("The enrolled encryption key is unavailable.");
         using RSA? recovery = OpenConfiguredRecoveryPublicKey();
         string signer = CertificateSelector.SigningKeyIdForRsa(sign);
         AdoptDestinationSigner(candidate, sign, signer);
-        ResealRecords(candidate, master, master, lease, wrap, sign, recovery, archive);
+        if (pq is not null)
+            AdoptDestinationPqSigner(candidate, pq);
+        ResealRecords(candidate, master, master, lease, wrap, sign, recovery, pq, archive);
     }
 
     private static void AdoptDestinationSigner(LocalVaultSnapshot candidate, RSA sign, string signer)
@@ -1035,6 +1423,80 @@ public sealed class AppController : IDisposable
             candidate.Identity.SigningKeyId = signer;
             candidate.Identity.SigningPublicKey = Convert.ToBase64String(sign.ExportSubjectPublicKeyInfo());
         }
+    }
+
+    private static void AdoptDestinationPqSigner(LocalVaultSnapshot candidate, MLDsa destKey)
+    {
+        string id = PqSignatures.SigningKeyIdForMLDsa(destKey);
+        if (candidate.Identity.PqSigningKeyId != id)
+        {
+            if (candidate.Identity.PqSigningKeyId is not null)
+            {
+                candidate.Identity.RetiredPqSigningKeys.RemoveAll(key => key.KeyId == id);
+                if (candidate.Identity.RetiredPqSigningKeys.Count >= CredentialIdentity.MaxRetiredKeys)
+                    throw new InvalidDataException("PQ signing history limit reached.");
+                candidate.Identity.RetiredPqSigningKeys.Add(new RetiredSigningKey
+                {
+                    KeyId = candidate.Identity.PqSigningKeyId,
+                    PublicKey = candidate.Identity.PqSigningPublicKey!,
+                    RetiredAt = DateTimeOffset.UtcNow.ToString("O")
+                });
+            }
+            candidate.Identity.PqSigningKeyId = id;
+            candidate.Identity.PqSigningPublicKey = Convert.ToBase64String(destKey.ExportMLDsaPublicKey());
+        }
+    }
+
+    // PQ key for sealing into a live vault snapshot. RSA-only vaults
+    // stay RSA-only (null). Otherwise the enrolled key, adopting a
+    // fresh local key (and persisting its seed) when the enrolled key
+    // is unavailable: a transfer keeps the source identity whose seed
+    // never leaves the source profile, and a lost seed file recovers
+    // the same way. The old public key is retired for verification
+    // of older artifacts. Platforms without ML-DSA fail here.
+    private MLDsa? PqKeyForSeal(LocalVaultSnapshot v)
+    {
+        if (!v.Identity.IsPqEnrolled)
+            return null;
+        try
+        {
+            return PqSigningKey();
+        }
+        catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or IOException)
+        {
+            // Fall through to fresh adoption below.
+        }
+        PqSignatures.RequireSupported();
+        var fresh = EnsurePqEnrollmentKey();
+        AdoptDestinationPqSigner(v, fresh);
+        PersistPqEnrollment(v.Identity.VaultId);
+        return fresh;
+    }
+
+    // PQ key for an import reseal. Null when neither side uses PQ
+    // (pure RSA path). Otherwise the destination key, generating and
+    // remembering a fresh enrollment when the destination vault is
+    // RSA-only or its seed is unusable; the old public key is retired
+    // by the adoption step. Platforms without ML-DSA fail here.
+    private MLDsa? PqKeyForImport(LocalVaultSnapshot? previous, LocalVaultSnapshot candidate)
+    {
+        bool destPq = previous?.Identity.IsPqEnrolled == true;
+        if (!destPq && !candidate.Identity.IsPqEnrolled)
+            return null;
+        PqSignatures.RequireSupported();
+        if (destPq)
+        {
+            try
+            {
+                return PqSigningKey();
+            }
+            catch (Exception ex) when (ex is CryptographicException or InvalidOperationException or IOException)
+            {
+                // Destination seed unusable: recover with a fresh key.
+                // The old public key stays verifiable via retirement.
+            }
+        }
+        return EnsurePqEnrollmentKey();
     }
 
     public void RevokeSigner(string id)
@@ -1111,8 +1573,9 @@ public sealed class AppController : IDisposable
             if (CertificateSelector.SigningKeyIdForRsa(sign) != candidate.Identity.SigningKeyId)
                 throw new InvalidOperationException("Select enrolled signing certificate.");
             using RSA? recovery = OpenConfiguredRecoveryPublicKey();
+            MLDsa? pq = PqKeyForSeal(candidate);
 
-            ResealRecords(candidate, current, master, lease, wrap, sign, recovery);
+            ResealRecords(candidate, current, master, lease, wrap, sign, recovery, pq);
 
             candidate.MasterVerifier = LocalVaultStore.Verifier(master.Span, candidate.Identity.VaultId);
             Store.SetMaster(candidate, master.Span);
@@ -1122,7 +1585,7 @@ public sealed class AppController : IDisposable
     }
 
     private void ResealRecords(LocalVaultSnapshot candidate, SecretBuffer current, SecretBuffer master,
-        SecretOperationLease.Lease lease, RSA wrap, RSA sign, RSA? recovery, PortableArchive? portable = null)
+        SecretOperationLease.Lease lease, RSA wrap, RSA sign, RSA? recovery, MLDsa? pqSign, PortableArchive? portable = null)
     {
         ApplyPinCacheLifetime();
         foreach (var f in candidate.Records)
@@ -1153,7 +1616,7 @@ public sealed class AppController : IDisposable
                 try
                 {
                     f.Sealed = SealedRecordDto.FromSealedComponent(component.Sealed);
-                    CredentialSigner.Sign(f, sign);
+                    CredentialSigner.SignDual(f, sign, pqSign);
                     candidate.RevokedCopies.Remove(f.RecordId);
                 }
                 finally
@@ -1179,7 +1642,9 @@ public sealed class AppController : IDisposable
         disposed = true;
         SessionSecurity.ClearingSecrets -= pins.Clear;
         SessionSecurity.ClearingSecrets -= ClearTpmKey;
+        SessionSecurity.ClearingSecrets -= ClearPqKey;
         ClearTpmKey();
+        ClearPqKey();
         lock (revocationGate)
         {
             revocationGeneration++;

@@ -66,11 +66,21 @@ Vaultee records retry-state initialization before accepting a PIN. A missing ini
 
 ## Signatures protect integrity
 
-Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer.
+Records carry RSA-PSS-SHA256 signatures verified against the vault's enrolled signing public keys. Signing detects unauthorized changes and establishes record authorship; it is not another encryption layer. Group tags are signed metadata: changing them re-signs the record without touching its seal, and tampered tags fail verification on load. Groups only organize entries; they never gate access, so credentials needing independent access controls belong in a separate vault with its own unlock and recovery setup.
 
 Encryption and signing certificates have separate roles. Losing only the signing private key does not itself remove the ability to decrypt existing records when their decryption requirements remain available. A usable enrolled signing key is required for new writes and exports. Vaultee provides explicit signing-key enrollment and local revocation controls; see [signing trust and revocation](MANUAL.md#mark-signing-key-compromised).
 
 The record list and details show a warning when the record's signer appears in the local vault's revoked-key list. Vaultee derives the warning from the verified snapshot. It still requires the record to match the exact copy retained at revocation and enforces the usual decryption and PIN checks.
+
+## Post-quantum signatures and their limits
+
+Records, vault identities, and transfer archives (envelope versions 3 and 4) additionally carry ML-DSA-65 (FIPS 204) signatures, and verifiers require both the RSA and the PQ signature on PQ-enrolled vaults. The PQ signature covers the same bytes as the RSA one; stripping it fails verification, and a vault whose records disagree with its PQ enrollment is rejected on load.
+
+Each vault generates its own ML-DSA key locally at enrollment. The 32-byte seed lives DPAPI-protected in `pq-seed.dat`, bound to the vault id; unlike RSA keys it is software-held, because enrolled smart cards and TPM keys are RSA by construction. RSA therefore keeps the hardware while PQ adds a second, quantum-resistant authorship factor. The seed never enters exports: imports reseal records to the destination's key, and a transfer keeps working when the destination adopts a fresh local key (retiring the source public key for verification).
+
+PQ trust on transfer is explicit: importing a version 3 or 4 archive shows the archive's 64-character PQ fingerprint, which must be confirmed against the source computer's **Settings** fingerprint through a trusted source, exactly like the signing-certificate fingerprint. ML-DSA is platform-gated at runtime: vaults created where it is unavailable stay RSA-only, and version 3/4 archives cannot be read there. PQ vaults never silently become RSA-only.
+
+Scope is signatures only. Record encryption (AES-256-GCM), RSA-OAEP key wrapping, and the PBKDF2 PIN derivation are unchanged classical cryptography; harvest-now/decrypt-later pressure on confidentiality is out of scope for this change. If the seed file is lost, the vault still opens, and the next save enrolls a fresh local key while retiring the old public key.
 
 ## Lost cards, replacement certificates, and recovery
 
@@ -91,7 +101,7 @@ Renewal and recovery-phrase rotation build a complete replacement snapshot befor
 
 ## Export, import, and backups
 
-An encrypted `.vaultee` export contains sealed records, encrypted metadata, and public signing trust information. A fresh archive key encrypts the payload with AES-256-GCM; the selected encryption certificate and optional recovery certificate wrap that archive key. A signature authenticates the complete archive.
+An encrypted `.vaultee` export contains sealed records, encrypted metadata, and public signing trust information. A fresh archive key encrypts the payload with AES-256-GCM; the selected encryption certificate and optional recovery certificate wrap that archive key. A signature authenticates the complete archive; version 3 and 4 archives add a second ML-DSA signature over the same bytes plus the in-band PQ public key.
 
 Exports exclude private keys, the vault master and its phrase, record PINs, and PIN-cache contents. Import verifies independent signing trust, the archive and record signatures, and the entered recovery phrase. The destination protects its local snapshot and master under its own Windows user profile. Replacing an existing vault requires confirmation and an encrypted local backup.
 
@@ -120,7 +130,7 @@ Handle every portable file as a full secret copy:
 1. Store the file and its code/password in different places. Never email them together, never sync both to the same cloud folder, and never keep the code in a file next to the export.
 2. Delete the portable file as soon as the destination import is verified. Vaultee cannot revoke an export: rotating the phrase or re-encrypting the live vault does not change files already exported, and an export's code/password cannot be changed afterwards.
 3. Print the code with the sheet's **Print…** and keep the paper where only you can reach it. The code and password dialogs are capture-excluded, but do not screenshot them and do not leave them open.
-4. On the destination, create that computer's own vault first (enrolling its TPM), then import: the file, the export secret, the source recovery phrase, every record PIN, and the verified source public signing certificate are all required.
+4. On the destination, import directly from first-run setup (choosing TPM-backed storage) or from the File menu: the file, the export secret, the source recovery phrase, every record PIN, and the verified source public signing certificate are all required.
 
 ## Limits and validation
 

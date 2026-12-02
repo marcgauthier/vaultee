@@ -54,6 +54,16 @@ internal static class WorkflowTests
         TestRunner.Add("local-certificates/explicit-encryption-and-signing-selection", CertificateSelection);
         TestRunner.Add("local-certificates/record-finds-original-among-unrelated-certificates", CertificateLookup);
         TestRunner.Add("local-certificates/reissued-certificate-does-not-silently-substitute", ReissuedCertificate);
+        TestRunner.Add("workflow/pq-enrollment-on-creation", PqEnrollmentOnCreation);
+        TestRunner.Add("workflow/pq-creation-without-support-stays-rsa-only", PqCreationWithoutSupport);
+        TestRunner.Add("workflow/pq-missing-seed-blocks-key-load", PqMissingSeed);
+        TestRunner.Add("workflow/tags-save-open-and-bulk-retag", TagsRoundtrip);
+        TestRunner.Add("workflow/pq-dual-seal-and-open", PqDualSealAndOpen);
+        TestRunner.Add("workflow/pq-rsa-only-records-lack-pq-slot", PqRsaOnlyRecords);
+        TestRunner.Add("workflow/pq-reseal-keeps-dual", PqResealKeepsDual);
+        TestRunner.Add("workflow/tags-rename-delete-and-case-insensitivity", TagRenameDelete);
+        TestRunner.Add("workflow/tags-revoked-signer-refuses-retag", TagRevokedRefuses);
+        TestRunner.Add("workflow/delete-records-removes-batch", DeleteBatch);
     }
 
     internal sealed class Protector : IDataProtector, IDisposable
@@ -96,12 +106,12 @@ internal static class WorkflowTests
         internal readonly X509Certificate2 Sign;
         internal AppController Controller;
         internal string Phrase = "";
-        internal Fixture(bool create = true)
+        internal Fixture(bool create = true, bool requireHardware = false)
         {
             Directory.CreateDirectory(DirectoryPath);
             Enc = Certificate("encryption");
             Sign = Certificate("signing");
-            Controller = NewController();
+            Controller = NewController(requireHardware);
             Select(Enc, Sign);
             Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
             if (create)
@@ -118,7 +128,7 @@ internal static class WorkflowTests
             return cert;
         }
 
-        internal AppController NewController() => new(DirectoryPath, Protector, () => new X509Certificate2Collection(Certificates.Select(c => new X509Certificate2(c)).ToArray()));
+        internal AppController NewController(bool requireHardware = false) => new(DirectoryPath, Protector, () => new X509Certificate2Collection(Certificates.Select(c => new X509Certificate2(c)).ToArray()), requireHardware: requireHardware);
         internal void Select(X509Certificate2 enc, X509Certificate2 sign, X509Certificate2? recovery = null)
         {
             Controller.Settings.EncThumbprint = enc.Thumbprint;
@@ -173,6 +183,119 @@ internal static class WorkflowTests
             Protector.Dispose();
             Directory.Delete(DirectoryPath, true);
         }
+    }
+
+    private static void RequirePqSupported()
+    {
+        if (!PqSignatures.IsSupported)
+            throw new TestSkippedException("ML-DSA is not supported on this platform.");
+    }
+
+    // Runs a test with ML-DSA unavailable, pinning every fixture it
+    // creates to the RSA-only behavior. Used by pre-PQ tests whose
+    // mechanics (cards, recovery, transfer) are orthogonal to PQ;
+    // PQ behavior itself is covered by the dedicated pqc/ tests.
+    internal static void WithoutPqSupport(Action test)
+    {
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            test();
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void PqEnrollmentOnCreation()
+    {
+        RequirePqSupported();
+        using var f = new Fixture();
+        var identity = f.Controller.Store.Load().Identity;
+        Assert.True(identity.IsPqEnrolled, "New vault lacks a PQ key.");
+        Assert.True(f.Controller.PqSeeds.Exists, "PQ seed file missing after creation.");
+        Assert.Equal(identity.PqSigningKeyId, PqSignatures.SigningKeyIdForMLDsa(f.Controller.PqSigningKey()));
+        f.Controller.Dispose();
+        f.Controller = f.NewController();
+        f.Controller.ReloadCertificates();
+        Assert.Equal(identity.PqSigningKeyId, PqSignatures.SigningKeyIdForMLDsa(f.Controller.PqSigningKey()));
+    }
+
+    private static void PqCreationWithoutSupport()
+    {
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            using var f = new Fixture();
+            var identity = f.Controller.Store.Load().Identity;
+            Assert.False(identity.IsPqEnrolled, "Unsupported platform enrolled a PQ key.");
+            Assert.False(f.Controller.PqSeeds.Exists, "Unsupported platform wrote a PQ seed.");
+            Assert.Throws<InvalidOperationException>(() => f.Controller.PqSigningKey());
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void PqMissingSeed()
+    {
+        RequirePqSupported();
+        using var f = new Fixture();
+        var id = f.Add();
+        File.Delete(Path.Combine(f.DirectoryPath, "pq-seed.dat"));
+        f.Controller.Dispose();
+        f.Controller = f.NewController();
+        f.Controller.ReloadCertificates();
+        f.Controller.PinPrompt = _ => SecretBuffer.FromText("123456");
+        Assert.Throws<InvalidOperationException>(() => f.Controller.PqSigningKey());
+        Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void PqDualSealAndOpen()
+    {
+        RequirePqSupported();
+        using var f = new Fixture();
+        var id = f.Add();
+        var stored = f.Controller.Store.Load();
+        var file = stored.Records.Single(r => r.RecordId == id);
+        Assert.True(file.PqSignature is not null, "New record lacks a PQ signature.");
+        Assert.Equal(stored.Identity.PqSigningKeyId, file.PqSignature!.KeyId);
+        Assert.Equal(PqSignatures.AlgorithmMLDsa65, file.PqSignature.Algorithm);
+        Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void PqRsaOnlyRecords()
+    {
+        var probe = PqSignatures.IsSupportedProbe;
+        PqSignatures.IsSupportedProbe = () => false;
+        try
+        {
+            using var f = new Fixture();
+            var id = f.Add();
+            var file = f.Controller.Store.Load().Records.Single(r => r.RecordId == id);
+            Assert.True(file.PqSignature is null, "RSA-only record carries a PQ slot.");
+            Assert.True(file.Signature is not null, "RSA-only record lost its signature.");
+            Assert.Equal("synthetic-password", f.Password(id));
+        }
+        finally
+        {
+            PqSignatures.IsSupportedProbe = probe;
+        }
+    }
+
+    private static void PqResealKeepsDual()
+    {
+        RequirePqSupported();
+        using var f = new Fixture();
+        var id = f.Add();
+        f.Controller.ResealAll(false);
+        var file = f.Controller.Store.Load().Records.Single(r => r.RecordId == id);
+        Assert.True(file.PqSignature is not null, "Reseal dropped the PQ signature.");
+        Assert.Equal("synthetic-password", f.Password(id));
     }
 
     private static void CreateRestart()
@@ -350,7 +473,9 @@ internal static class WorkflowTests
         Assert.Equal("synthetic-password", f.Password(second));
     }
 
-    private static void RotatePhrase()
+    private static void RotatePhrase() => WithoutPqSupport(RotatePhraseRsaOnly);
+
+    private static void RotatePhraseRsaOnly()
     {
         using var f = new Fixture();
         var id = f.Add();
@@ -469,7 +594,9 @@ internal static class WorkflowTests
         f.Export();
     }
 
-    private static void VerifyAuthority()
+    private static void VerifyAuthority() => WithoutPqSupport(VerifyAuthorityRsaOnly);
+
+    private static void VerifyAuthorityRsaOnly()
     {
         using var f = new Fixture();
         f.Controller.VerifyUnlock();
@@ -558,7 +685,9 @@ internal static class WorkflowTests
         Assert.Throws<InvalidOperationException>(f.Controller.EnrollSelectedSigner);
     }
 
-    private static void ImportReplacement()
+    private static void ImportReplacement() => WithoutPqSupport(ImportReplacementRsaOnly);
+
+    private static void ImportReplacementRsaOnly()
     {
         using var f = new Fixture();
         var id = f.Add();
@@ -574,7 +703,9 @@ internal static class WorkflowTests
         Assert.True(previous.SequenceEqual(File.ReadAllBytes(backup)), "Pre-import backup differs from old vault.");
     }
 
-    private static void FailedImport()
+    private static void FailedImport() => WithoutPqSupport(FailedImportRsaOnly);
+
+    private static void FailedImportRsaOnly()
     {
         using var f = new Fixture();
         f.Add();
@@ -592,7 +723,9 @@ internal static class WorkflowTests
         f.Unchanged(before);
     }
 
-    private static void Transfer()
+    private static void Transfer() => WithoutPqSupport(TransferRsaOnly);
+
+    private static void TransferRsaOnly()
     {
         using var source = new Fixture();
         var recovery = source.Certificate("recovery");
@@ -615,7 +748,9 @@ internal static class WorkflowTests
         Assert.Equal(id, destination.Controller.ReadImport(archive).Records.Single().RecordId);
     }
 
-    private static void RevokedImport()
+    private static void RevokedImport() => WithoutPqSupport(RevokedImportRsaOnly);
+
+    private static void RevokedImportRsaOnly()
     {
         using var f = new Fixture();
         var id = f.Add();
@@ -627,7 +762,9 @@ internal static class WorkflowTests
         f.Unchanged(before);
     }
 
-    private static void RestoreWithPublicSigner()
+    private static void RestoreWithPublicSigner() => WithoutPqSupport(RestoreWithPublicSignerRsaOnly);
+
+    private static void RestoreWithPublicSignerRsaOnly()
     {
         using var source = new Fixture();
         var recovery = source.Certificate("recovery-only");
@@ -858,7 +995,9 @@ internal static class WorkflowTests
         Assert.Equal(0, f.Controller.ListRecords().Count);
     }
 
-    private static void ImportClearsPins()
+    private static void ImportClearsPins() => WithoutPqSupport(ImportClearsPinsRsaOnly);
+
+    private static void ImportClearsPinsRsaOnly()
     {
         using var f = new Fixture();
         var id = f.Add();
@@ -884,7 +1023,9 @@ internal static class WorkflowTests
         f.Unchanged(before);
     }
 
-    private static void RevokedCopy()
+    private static void RevokedCopy() => WithoutPqSupport(RevokedCopyRsaOnly);
+
+    private static void RevokedCopyRsaOnly()
     {
         using var f = new Fixture();
         var id = f.Add();
@@ -974,5 +1115,152 @@ internal static class WorkflowTests
         f.Unchanged(before);
         f.Certificates.Add(f.Enc);
         Assert.Equal("synthetic-password", f.Password(id));
+    }
+
+    private static void TagsRoundtrip()
+    {
+        using var f = new Fixture();
+        var saved = Input("tagged-entry");
+        saved.Tags = new List<string> { "  Work ", "work", "Lab" };
+        var id = saved.RecordId;
+        f.Controller.StageSave(saved);
+        var listed = f.Controller.ListRecords().Single(r => r.RecordId == id);
+        Assert.Equal(2, listed.Tags.Count);
+        Assert.Equal("Work", listed.Tags[0]);
+        Assert.Equal("Lab", listed.Tags[1]);
+        using (var lease = f.Controller.Lease.Acquire())
+        using (var opened = f.Controller.OpenRecord(id, lease))
+        {
+            Assert.Equal(2, opened.Tags.Count);
+            Assert.Equal("Work", opened.Tags[0]);
+            Assert.Equal("Lab", opened.Tags[1]);
+            Assert.Equal("synthetic-password", opened.PasswordString());
+        }
+
+        // Bulk retag normalizes, persists across restart, and leaves
+        // the seal-bound version and stamps untouched.
+        var second = f.Add("second");
+        var before = f.Controller.ListRecords().Single(r => r.RecordId == id);
+        f.Controller.SetRecordTags(new[] { id, second }, new[] { " Production ", "", "production" });
+        foreach (var recordId in new[] { id, second })
+        {
+            var tags = f.Controller.ListRecords().Single(r => r.RecordId == recordId).Tags;
+            Assert.Equal(1, tags.Count);
+            Assert.Equal("Production", tags[0]);
+        }
+        var retagged = f.Controller.ListRecords().Single(r => r.RecordId == id);
+        Assert.Equal(before.RecordVersion, retagged.RecordVersion);
+        Assert.Equal(before.Modified, retagged.Modified);
+        Assert.Equal("synthetic-password", f.Password(id));
+        Assert.Equal("synthetic-password", f.Password(second));
+        f.Controller.SaveSettings();
+        f.Controller.Dispose();
+        f.Controller = f.NewController();
+        f.Controller.ReloadCertificates();
+        Assert.Equal("Production", f.Controller.ListRecords().Single(r => r.RecordId == id).Tags.Single());
+
+        // A save without tags keeps the stored tags; bad tags fail
+        // the save and leave the vault alone.
+        var keep = Input("tagged-entry");
+        keep.RecordId = id;
+        keep.Tags = null;
+        f.Controller.StageSave(keep);
+        Assert.Equal("Production", f.Controller.ListRecords().Single(r => r.RecordId == id).Tags.Single());
+        var stored = f.Controller.ListRecords();
+        var bad = Input("tagged-entry");
+        bad.RecordId = id;
+        bad.Tags = new List<string> { "a,b" };
+        Assert.Throws<ArgumentException>(() => f.Controller.StageSave(bad));
+        Assert.Equal(stored.Count, f.Controller.ListRecords().Count);
+        Assert.Equal("Production", f.Controller.ListRecords().Single(r => r.RecordId == id).Tags.Single());
+        Assert.Equal(2UL, f.Controller.ListRecords().Single(r => r.RecordId == id).RecordVersion);
+    }
+
+    private static void TagRenameDelete()
+    {
+        using var f = new Fixture();
+        var work = Input("one");
+        work.Tags = new List<string> { "Work" };
+        f.Controller.StageSave(work);
+        var mixed = Input("two");
+        mixed.Tags = new List<string> { "work", "Lab" };
+        f.Controller.StageSave(mixed);
+        var plain = f.Add("three");
+
+        f.Controller.RenameTag("WORK", " Production ");
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == work.RecordId).Tags.SequenceEqual(new[] { "Production" }), "Rename did not replace the tag.");
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == mixed.RecordId).Tags.SequenceEqual(new[] { "Lab", "Production" }), "Rename did not append the tag.");
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == plain).Tags.Count);
+
+        // Renaming onto an existing tag merges instead of doubling.
+        f.Controller.RenameTag("Lab", "Production");
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == mixed.RecordId).Tags.SequenceEqual(new[] { "Production" }), "Rename did not merge onto the existing tag.");
+
+        f.Controller.DeleteTag("production");
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == work.RecordId).Tags.Count);
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == mixed.RecordId).Tags.Count);
+        Assert.Equal("synthetic-password", f.Password(work.RecordId));
+
+        // Unknown tags are a no-op; empty or separator names fail.
+        var stored = f.Controller.ListRecords();
+        f.Controller.DeleteTag("absent");
+        Assert.Equal(stored.Count, f.Controller.ListRecords().Count);
+        Assert.Throws<ArgumentException>(() => f.Controller.RenameTag("Production", "  "));
+        Assert.Throws<ArgumentException>(() => f.Controller.RenameTag("Production", "a;b"));
+        Assert.Throws<ArgumentException>(() => f.Controller.SetRecordTags(new[] { work.RecordId }, new[] { "x", "x,y" }));
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == work.RecordId).Tags.Count);
+
+        // Removing from selected records keeps their other tags.
+        f.Controller.SetRecordTags(new[] { work.RecordId, mixed.RecordId }, new[] { "Work", "Lab" });
+        f.Controller.RemoveRecordTag(new[] { work.RecordId }, "WORK");
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == work.RecordId).Tags.SequenceEqual(new[] { "Lab" }), "Remove did not drop the tag.");
+        Assert.True(f.Controller.ListRecords().Single(r => r.RecordId == mixed.RecordId).Tags.SequenceEqual(new[] { "Work", "Lab" }), "Remove touched another record.");
+        Assert.Equal("synthetic-password", f.Password(work.RecordId));
+    }
+
+    private static void TagRevokedRefuses()
+    {
+        using var f = new Fixture();
+        var id = f.Add();
+        f.Controller.RevokeSigner(id);
+        // The revoked active signer blocks every tag write.
+        Assert.Throws<InvalidOperationException>(() => f.Controller.SetRecordTags(new[] { id }, new[] { "Work" }));
+        Assert.Throws<InvalidOperationException>(() => f.Controller.RenameTag("Work", "Lab"));
+        Assert.Throws<InvalidOperationException>(() => f.Controller.DeleteTag("Work"));
+        Assert.Equal("synthetic-password", f.Password(id));
+
+        // After enrolling a replacement signer, the old record still
+        // refuses a retag (its pinned copy must not be laundered),
+        // while records under the new signer retag normally.
+        var replacement = f.Certificate("safe-signer");
+        f.Select(f.Enc, replacement);
+        f.Controller.EnrollSelectedSigner(() => VaultMnemonic.ToEntropy(f.Phrase));
+        var fresh = f.Add("new");
+        Assert.Throws<InvalidOperationException>(() => f.Controller.SetRecordTags(new[] { id }, new[] { "Work" }));
+        Assert.Throws<InvalidOperationException>(() => f.Controller.SetRecordTags(new[] { fresh, id }, new[] { "Work" }));
+        Assert.Equal(0, f.Controller.ListRecords().Single(r => r.RecordId == fresh).Tags.Count);
+        f.Controller.SetRecordTags(new[] { fresh }, new[] { "Work" });
+        Assert.Equal("Work", f.Controller.ListRecords().Single(r => r.RecordId == fresh).Tags.Single());
+        Assert.Equal("synthetic-password", f.Password(id));
+        Assert.Equal("synthetic-password", f.Password(fresh));
+    }
+
+    private static void DeleteBatch()
+    {
+        using var f = new Fixture();
+        var keep = f.Add("keep");
+        var first = f.Add("first");
+        var second = f.Add("second");
+        f.Controller.DeleteRecords(new[] { first, second, first });
+        var remaining = f.Controller.ListRecords();
+        Assert.Equal(1, remaining.Count);
+        Assert.Equal(keep, remaining[0].RecordId);
+        Assert.Equal("synthetic-password", f.Password(keep));
+    }
+
+    private static SecretInput Input(string name)
+    {
+        var input = Fixture.Input(Guid.NewGuid().ToString("N"), name);
+        return input;
     }
 }

@@ -8,13 +8,19 @@ namespace Vaultee.Core.Storage;
 public static partial class VaultTransfer
 {
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("VAULTEE-EXPORT-1");
+    private static readonly byte[] MagicV3 = Encoding.ASCII.GetBytes("VAULTEE-EXPORT-3");
+    private const int MagicLength = 16;
     private const int FrameSize = 65536;
-    public static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing, RSA? recovery = null)
-        => Export(path, vault, encryption, signing, recovery, RandomNumberGenerator.Fill);
+    public static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing, RSA? recovery = null, MLDsa? pqSigning = null)
+        => Export(path, vault, encryption, signing, recovery, pqSigning, RandomNumberGenerator.Fill);
 
     internal delegate void FillRandom(Span<byte> bytes);
     internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
         RSA? recovery, FillRandom random, Action<byte[]>? observePayload = null)
+        => Export(path, vault, encryption, signing, recovery, null, random, observePayload);
+
+    internal static void Export(string path, LocalVaultSnapshot vault, RSA encryption, RSA signing,
+        RSA? recovery, MLDsa? pqSigning, FillRandom random, Action<byte[]>? observePayload = null)
     {
         VaultSignatures.RequireRsaSize(encryption.KeySize);
         if (recovery is not null)
@@ -23,6 +29,15 @@ public static partial class VaultTransfer
         var signerId = Convert.ToHexString(SHA256.HashData(signing.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
         if (signerId != vault.Identity.SigningKeyId || vault.RevokedKeys.Contains(signerId))
             throw new CryptographicException("An active enrolled signing key is required.");
+        byte[]? pqPublicKey = null;
+        if (pqSigning is not null)
+        {
+            if (!pqSigning.Algorithm.Equals(MLDsaAlgorithm.MLDsa65))
+                throw new CryptographicException("Unsupported PQ signing key.");
+            if (PqSignatures.SigningKeyIdForMLDsa(pqSigning) != vault.Identity.PqSigningKeyId)
+                throw new CryptographicException("An active enrolled PQ signing key is required.");
+            pqPublicKey = pqSigning.ExportMLDsaPublicKey();
+        }
         vault.Created = DateTimeOffset.UtcNow;
         var portable = new LocalVaultSnapshot
         {
@@ -44,7 +59,9 @@ public static partial class VaultTransfer
                 throw new InvalidDataException("Export exceeds size limit.");
             using var output = new MemoryStream();
             using var writer = new BinaryWriter(output, Encoding.UTF8, true);
-            writer.Write(Magic);
+            writer.Write(pqPublicKey is null ? Magic : MagicV3);
+            if (pqPublicKey is not null)
+                writer.Write(pqPublicKey);
             writer.Write(payload.Length);
             WriteWrap(writer, encryption, key);
             if (recovery is null)
@@ -78,6 +95,8 @@ public static partial class VaultTransfer
             var signed = output.ToArray();
             var signature = signing.SignData(signed, HashAlgorithmName.SHA256, RSASignaturePadding.Pss);
             writer.Write(signature);
+            if (pqSigning is not null)
+                writer.Write(PqSignatures.Sign(pqSigning, signed, PqSignatures.HeaderContext));
             writer.Flush();
             var completed = output.ToArray();
             if (completed.Length > LocalVaultStore.MaxBytes)
@@ -180,6 +199,134 @@ public static partial class VaultTransfer
         {
             if (key is not null)
                 CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    public static LocalVaultSnapshot ReadV3(string path, RSA decryption, RSA trustedSigner, string expectedPqKeyId)
+        => ReadV3(path, decryption, trustedSigner, expectedPqKeyId, n => new byte[n]);
+
+    internal static LocalVaultSnapshot ReadV3(string path, RSA decryption, RSA trustedSigner, string expectedPqKeyId,
+        Func<int, byte[]> allocate)
+    {
+        if (!StrictJson.IsLowerHex(expectedPqKeyId, 64))
+            throw new ArgumentException("Expected PQ key id must be 64 lowercase hex characters.", nameof(expectedPqKeyId));
+        var data = LocalVaultStore.ReadBounded(path);
+        int rsaLength = trustedSigner.KeySize / 8;
+        int pqKeyLength = PqSignatures.PublicKeySizeInBytes;
+        int pqSigLength = PqSignatures.SignatureSizeInBytes;
+        int bodyLength = data.Length - rsaLength - pqSigLength;
+        if (bodyLength < MagicV3.Length + pqKeyLength + 4 ||
+            !trustedSigner.VerifyData(data.AsSpan(0, bodyLength), data.AsSpan(bodyLength, rsaLength), HashAlgorithmName.SHA256, RSASignaturePadding.Pss))
+            throw new CryptographicException("Archive signature is not trusted.");
+        if (!VerifyTrailingPqSignature(data, bodyLength, rsaLength))
+            throw new CryptographicException("Archive signature is not trusted.");
+        using var stream = new MemoryStream(data, 0, bodyLength, false);
+        using var reader = new BinaryReader(stream);
+        if (!reader.ReadBytes(MagicV3.Length).AsSpan().SequenceEqual(MagicV3))
+            throw new InvalidDataException("Unsupported export format.");
+        var pqPublicKey = reader.ReadBytes(pqKeyLength);
+        if (pqPublicKey.Length != pqKeyLength ||
+            Convert.ToHexString(SHA256.HashData(pqPublicKey)).ToLowerInvariant() != expectedPqKeyId)
+            throw new CryptographicException("Invalid archive PQ authority.");
+        int total = reader.ReadInt32();
+        if (total < 1 || total > LocalVaultStore.MaxBytes - 1024 * 1024)
+            throw new InvalidDataException("Invalid payload size.");
+        var primary = ReadWrap(reader, optional: false);
+        var secondary = ReadWrap(reader, optional: true);
+        byte[]? key = null;
+        try
+        {
+            try
+            {
+                key = decryption.Decrypt(primary, RSAEncryptionPadding.OaepSHA256);
+            }
+            catch (CryptographicException)
+            {
+                if (secondary.Length == 0)
+                    throw;
+                key = decryption.Decrypt(secondary, RSAEncryptionPadding.OaepSHA256);
+            }
+
+            if (key.Length != 32)
+                throw new CryptographicException("Invalid archive key.");
+            using var lockedKey = SecretBuffer.Copy(key);
+            CryptographicOperations.ZeroMemory(key);
+            var prefix = reader.ReadBytes(4);
+            var header = SHA256.HashData(data.AsSpan(0, (int)stream.Position));
+            var payload = allocate(total);
+            try
+            {
+                int written = 0;
+                using var aes = new AesGcm(lockedKey.Span, 16);
+                ulong sequence = 0;
+                while (true)
+                {
+                    int count = reader.ReadInt32();
+                    if (count < 0 || count > FrameSize || (long)written + count > total)
+                        throw new InvalidDataException("Invalid frame length.");
+                    var cipher = reader.ReadBytes(count);
+                    var tag = reader.ReadBytes(16);
+                    if (cipher.Length != count || tag.Length != 16)
+                        throw new EndOfStreamException();
+                    var plain = new byte[count];
+                    try
+                    {
+                        aes.Decrypt(Nonce(prefix, sequence), cipher, tag, plain, Aad(header, sequence, count));
+                        plain.CopyTo(payload, written);
+                        written += count;
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(plain);
+                    }
+
+                    sequence++;
+                    if (count == 0)
+                        break;
+                }
+
+                if (written != total || stream.Position != stream.Length)
+                    throw new InvalidDataException("Incomplete or trailing archive data.");
+                var vault = LocalVaultStore.Parse(payload);
+                if (vault.DeviceMaster.Length != 0 || vault.Version != 1 || vault.Hardware is not null)
+                    throw new InvalidDataException("Archive contains device secrets.");
+                var signerId = Convert.ToHexString(SHA256.HashData(trustedSigner.ExportSubjectPublicKeyInfo())).ToLowerInvariant();
+                if (vault.Identity.SigningKeyId != signerId || vault.RevokedKeys.Contains(signerId))
+                    throw new CryptographicException("Invalid archive signing authority.");
+                if (vault.Identity.PqSigningKeyId != expectedPqKeyId)
+                    throw new CryptographicException("Invalid archive PQ authority.");
+                return vault;
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(payload);
+            }
+        }
+        finally
+        {
+            if (key is not null)
+                CryptographicOperations.ZeroMemory(key);
+        }
+    }
+
+    internal static bool VerifyTrailingPqSignature(byte[] data, int bodyLength, int rsaLength)
+    {
+        int pqSigLength = PqSignatures.SignatureSizeInBytes;
+        int pqKeyLength = PqSignatures.PublicKeySizeInBytes;
+        var body = data.AsSpan(0, bodyLength);
+        var signature = data.AsSpan(bodyLength + rsaLength, pqSigLength);
+        MLDsa key;
+        try
+        {
+            key = PqSignatures.ImportPublicKey(data.AsSpan(MagicLength, pqKeyLength).ToArray());
+        }
+        catch (VaultVerifyException)
+        {
+            return false;
+        }
+        using (key)
+        {
+            return PqSignatures.Verify(key, body, signature, PqSignatures.HeaderContext);
         }
     }
 

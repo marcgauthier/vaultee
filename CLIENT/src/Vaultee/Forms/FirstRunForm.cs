@@ -1,5 +1,7 @@
 using Vaultee.Services;
 using Vaultee.Core.Certificates;
+using Vaultee.Core.Crypto;
+using Vaultee.Core.Storage;
 
 namespace Vaultee.Forms;
 public sealed class FirstRunForm : Form
@@ -8,6 +10,9 @@ public sealed class FirstRunForm : Form
     internal Action<string>? ErrorHandler { get; set; }
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Func<string, string, MessageBoxButtons, DialogResult>? ConfirmHandler { get; set; }
+
+    private const string TpmRecoveryWarning = "Without a recovery card, losing the TPM key or vault PIN can make your vault and its TPM-bound exports unreadable. " +
+        "A portable export (export code or password) can still move the vault to another computer, but handle that file as a full secret copy. Continue?";
 
     public FirstRunForm(AppController controller)
     {
@@ -82,6 +87,8 @@ public sealed class FirstRunForm : Form
             var tpm = new RadioButton { Text = "TPM-backed private store", AutoSize = true };
             panel.Controls.Add(card);
             panel.Controls.Add(tpm);
+            if (!PqSignatures.IsSupported)
+                panel.Controls.Add(new Label { Text = "Post-quantum signatures are unavailable on this computer; new vaults use classical signatures only.", AutoSize = true, MaximumSize = new Size(480, 0) });
             Button("Create vault", () =>
             {
                 if (tpm.Checked)
@@ -92,9 +99,7 @@ public sealed class FirstRunForm : Form
                 if (tpm.Checked)
                 {
                     if (controller.Settings.RecoveryThumbprint is null &&
-                        Confirm("Without a recovery card, losing the TPM key or vault PIN can make your vault and its TPM-bound exports unreadable. " +
-                            "A portable export (export code or password) can still move the vault to another computer, but handle that file as a full secret copy. Continue?",
-                            "TPM recovery", MessageBoxButtons.YesNo) != DialogResult.Yes)
+                        Confirm(TpmRecoveryWarning, "TPM recovery", MessageBoxButtons.YesNo) != DialogResult.Yes)
                         return;
                     using var dialog = new PinDialog(PinDialogMode.Create, "your TPM vault", vaultPin: true);
                     if (dialog.ShowDialog(this) != DialogResult.OK || dialog.TakeResult() is not { } pin)
@@ -108,6 +113,48 @@ public sealed class FirstRunForm : Form
                 }
                 using var sheet = new RecoverySheetForm(phrase);
                 sheet.ShowDialog(this);
+                DialogResult = DialogResult.OK;
+                Close();
+            });
+            Button("Import vault…", () =>
+            {
+                bool isTpm = tpm.Checked;
+                VaultHardwareBinding hardware;
+                if (isTpm)
+                {
+                    TpmVaultKey.RequireAvailable();
+                    if (!SelectEnrollmentCertificates(controller, true))
+                        return;
+                    if (controller.Settings.RecoveryThumbprint is null &&
+                        Confirm(TpmRecoveryWarning, "TPM recovery", MessageBoxButtons.YesNo) != DialogResult.Yes)
+                        return;
+                    using var dialog = new PinDialog(PinDialogMode.Create, "your TPM vault", vaultPin: true);
+                    if (dialog.ShowDialog(this) != DialogResult.OK || dialog.TakeResult() is not { } pin)
+                        return;
+                    using (pin)
+                        hardware = controller.PrepareTpmEnrollment(pin);
+                }
+                else
+                {
+                    if (!SelectEnrollmentCertificates(controller, false))
+                        return;
+                    hardware = controller.RequireCardEnrollment();
+                }
+                try
+                {
+                    if (!MainForm.ImportVaultFresh(this, controller, hardware))
+                    {
+                        if (isTpm)
+                            controller.DiscardTpmEnrollment(hardware);
+                        return;
+                    }
+                }
+                catch
+                {
+                    if (isTpm)
+                        controller.DiscardTpmEnrollment(hardware);
+                    throw;
+                }
                 DialogResult = DialogResult.OK;
                 Close();
             });
