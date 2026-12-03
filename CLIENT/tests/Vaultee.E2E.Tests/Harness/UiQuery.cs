@@ -239,7 +239,7 @@ internal static class UiQuery
         for (int level = 0; level < path.Length; level++)
         {
             if (level < path.Length - 1)
-                OpenSubmenu(path[level], path[level + 1]);
+                OpenSubmenu(window, path[level], path[level + 1]);
             else
             {
                 var item = FindVisibleMenuItem(path[level], DefaultTimeout);
@@ -252,10 +252,24 @@ internal static class UiQuery
 
     // Clicks a parent menu until its child dropdown is visibly open, up
     // to three attempts: a click on an inactive window only activates it.
-    private static void OpenSubmenu(string parent, string child)
+    // Re-asserts activation every attempt so a stolen foreground cannot
+    // wedge the whole suite.
+    private static void OpenSubmenu(AutomationElement owner, string parent, string child)
     {
         for (int attempt = 0; attempt < 3; attempt++)
         {
+            try
+            {
+                owner.SetFocus();
+            }
+            catch (ElementNotAvailableException)
+            {
+                throw Fail("Menu owner window is gone.", Desktop);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            Thread.Sleep(200);
             var item = FindVisibleMenuItem(parent, TimeSpan.FromSeconds(5));
             Click(item);
             Thread.Sleep(400);

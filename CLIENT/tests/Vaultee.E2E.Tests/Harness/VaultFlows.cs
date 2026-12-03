@@ -50,6 +50,10 @@ internal static class VaultFlows
         int? pid = AppDriver.TrackedId;
         if (pid is null)
             return;
+        // First close any open menu or dropdown: one Escape is harmless
+        // when nothing is open and dismisses popups otherwise.
+        NativeInput.Key(NativeInput.VK_ESCAPE);
+        Thread.Sleep(300);
         for (int round = 0; round < 8; round++)
         {
             AutomationElement? stray = null;
@@ -440,24 +444,30 @@ internal static class VaultFlows
     }
 
     // Right-clicks an anchor control, then real-clicks a context menu item
-    // by name. WinForms popups live outside the window tree, so the item
-    // is resolved from the desktop.
+    // by name. The item is resolved as a visible menu entry desktop-wide:
+    // WinForms popups may nest under their owner instead of appearing
+    // top-level.
     public static void ContextMenuClick(AutomationElement anchor, string itemName)
     {
         UiQuery.RightClick(anchor);
         DateTime deadline = DateTime.UtcNow + Step;
         while (DateTime.UtcNow < deadline)
         {
-            var popups = UiQuery.Desktop.FindAll(TreeScope.Children,
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu));
-            foreach (AutomationElement popup in popups)
+            var candidates = UiQuery.Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.NameProperty, itemName),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
+            foreach (AutomationElement candidate in candidates)
             {
-                var item = UiQuery.TryFind(popup, itemName);
-                if (item is not null)
+                try
                 {
-                    UiQuery.Click(item);
+                    if (candidate.Current.IsOffscreen)
+                        continue;
+                    UiQuery.Click(candidate);
                     Thread.Sleep(300);
                     return;
+                }
+                catch (ElementNotAvailableException)
+                {
                 }
             }
             Thread.Sleep(200);
