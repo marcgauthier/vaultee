@@ -26,6 +26,7 @@ internal static class E2EContext
         [RecordNameA] = RecordPinA,
         [RecordNameB] = RecordPinB,
         [NoteListName] = RecordPinC,
+        [LockoutName] = LockoutPin,
     };
     public const string StrongPassword = "E2e-Str0ng!Passw0rd-42xQ";
     public const string ExportPassword = "E2e-Export-Passw0rd-9z";

@@ -113,26 +113,33 @@ internal static class UiQuery
 
     public static void Click(AutomationElement element)
     {
-        if (!element.TryGetClickablePoint(out System.Windows.Point point))
-        {
-            var rect = element.Current.BoundingRectangle;
-            if (rect == System.Windows.Rect.Empty)
-                throw Fail("Control has no clickable point.", element);
-            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
-        }
-        NativeInput.LeftClick((int)point.X, (int)point.Y);
+        var point = ClickPoint(element);
+        NativeInput.LeftClick(point.X, point.Y);
     }
 
     public static void RightClick(AutomationElement element)
     {
-        if (!element.TryGetClickablePoint(out System.Windows.Point point))
+        var point = ClickPoint(element);
+        NativeInput.RightClick(point.X, point.Y);
+    }
+
+    private static System.Drawing.Point ClickPoint(AutomationElement element)
+    {
+        try
         {
-            var rect = element.Current.BoundingRectangle;
-            if (rect == System.Windows.Rect.Empty)
-                throw Fail("Control has no clickable point.", element);
-            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+            if (!element.TryGetClickablePoint(out System.Windows.Point point))
+            {
+                var rect = element.Current.BoundingRectangle;
+                if (rect == System.Windows.Rect.Empty)
+                    throw Fail("Control has no clickable point.", element);
+                point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+            }
+            return new System.Drawing.Point((int)point.X, (int)point.Y);
         }
-        NativeInput.RightClick((int)point.X, (int)point.Y);
+        catch (ElementNotAvailableException)
+        {
+            throw Fail("Control vanished before the click.", element);
+        }
     }
 
     public static void ClickButton(AutomationElement root, string name, TimeSpan timeout)
@@ -378,14 +385,8 @@ internal static class UiQuery
 
     public static void DoubleClick(AutomationElement element)
     {
-        if (!element.TryGetClickablePoint(out System.Windows.Point point))
-        {
-            var rect = element.Current.BoundingRectangle;
-            if (rect == System.Windows.Rect.Empty)
-                throw Fail("Control has no clickable point.", element);
-            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
-        }
-        NativeInput.DoubleClick((int)point.X, (int)point.Y);
+        var point = ClickPoint(element);
+        NativeInput.DoubleClick(point.X, point.Y);
     }
 
     private static AutomationElement? FindTrayButton(string prefix)

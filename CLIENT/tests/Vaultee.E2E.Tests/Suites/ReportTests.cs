@@ -35,6 +35,9 @@ internal static class ReportTests
         VaultFlows.EnsureApp();
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Password reuse check…");
+        // The check opens every password record; PIN cache is off, so a
+        // prompt appears per record while it computes.
+        VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(5));
         var check = UiQuery.FindWindow("Password reuse check", Step);
         UiQuery.ClickButton(check, "Close", Step);
         if (!UiQuery.WaitClosed(check, Step))

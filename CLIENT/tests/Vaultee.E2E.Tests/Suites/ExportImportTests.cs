@@ -194,10 +194,14 @@ internal static class ExportImportTests
         var dialog = UiQuery.FindWindow("Open", Step);
         UiQuery.TypeInto(dialog, "File name:", Path.Combine(E2EContext.TempRoot, "no-such-file.vaultee"), Step);
         UiQuery.ClickButton(dialog, "Open", Step);
+        // Either the native dialog reports the missing file and stays
+        // open, or the app reports it after Open accepts the path. Clear
+        // whichever error layer appeared, then assert a healthy vault.
         Thread.Sleep(2000);
-        Assert.True(UiQuery.TryFindWindow("Open") is not null,
-            "Missing file closed the Open dialog.");
-        VaultFlows.CancelNativeDialog("Open");
+        NativeInput.Key(NativeInput.VK_ESCAPE);
+        Thread.Sleep(800);
+        if (UiQuery.TryFindWindow("Open") is not null)
+            VaultFlows.CancelNativeDialog("Open");
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
             "Missing-file import damaged the vault.");

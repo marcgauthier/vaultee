@@ -40,6 +40,39 @@ internal static class VaultFlows
         }
         DismissStrayDialogs();
         EnsureUnlocked();
+        EnsureNeutralView();
+    }
+
+    // Resets search and group filters so a failed test cannot hide
+    // records from every later test: clears the search box and selects
+    // the All Items group. Runs only on the unlocked main window.
+    public static void EnsureNeutralView()
+    {
+        var main = MainWindow();
+        var search = UiQuery.Find(main, "Search vault", Step);
+        UiQuery.Click(search);
+        Thread.Sleep(120);
+        NativeInput.SelectAll();
+        Thread.Sleep(80);
+        NativeInput.Key(NativeInput.VK_DELETE);
+        Thread.Sleep(200);
+        var groups = UiQuery.Find(main, "Groups", ControlType.Tree, Step);
+        foreach (var node in UiQuery.FindAll(groups, ControlType.TreeItem))
+        {
+            try
+            {
+                if (UiQuery.ReadLabel(node).StartsWith("All Items (", StringComparison.OrdinalIgnoreCase))
+                {
+                    UiQuery.Click(node);
+                    Thread.Sleep(300);
+                    return;
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        throw UiQuery.Fail("All Items group not found.", main);
     }
 
     // Closes dialogs a failed test abandoned so failures cannot cascade.
@@ -56,7 +89,7 @@ internal static class VaultFlows
         Thread.Sleep(300);
         for (int round = 0; round < 8; round++)
         {
-            AutomationElement? stray = null;
+            var strays = new List<AutomationElement>();
             foreach (AutomationElement window in UiQuery.FindAllAppWindows(pid.Value))
             {
                 try
@@ -64,29 +97,34 @@ internal static class VaultFlows
                     string name = window.Current.Name ?? "";
                     if (name is "Vaultee" or "Vaultee — Login" or "Vaultee — create or import a local vault")
                         continue;
-                    stray = window;
-                    break;
+                    strays.Add(window);
                 }
                 catch (ElementNotAvailableException)
                 {
                 }
             }
-            if (stray is null)
+            if (strays.Count == 0)
                 return;
-            try
+            // Dismiss one focusable stray per round; a window blocked by
+            // its own nested dialog is skipped until the inner one goes.
+            foreach (AutomationElement stray in strays)
             {
-                string name = stray.Current.Name ?? "";
-                if (name is "Vault recovery sheet" or "Portable export code")
-                    UiQuery.ClickButton(stray, "Close", TimeSpan.FromSeconds(5));
-                else
+                try
                 {
-                    try { stray.SetFocus(); } catch (ElementNotAvailableException) { return; }
-                    Thread.Sleep(150);
-                    NativeInput.Key(NativeInput.VK_ESCAPE);
+                    string name = stray.Current.Name ?? "";
+                    if (name is "Vault recovery sheet" or "Portable export code")
+                        UiQuery.ClickButton(stray, "Close", TimeSpan.FromSeconds(5));
+                    else
+                    {
+                        stray.SetFocus();
+                        Thread.Sleep(150);
+                        NativeInput.Key(NativeInput.VK_ESCAPE);
+                    }
+                    break;
                 }
-            }
-            catch (ElementNotAvailableException)
-            {
+                catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException)
+                {
+                }
             }
             Thread.Sleep(400);
         }
