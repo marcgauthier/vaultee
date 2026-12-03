@@ -25,9 +25,7 @@ internal static class ReportTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Password age report…");
         var report = UiQuery.FindWindow("Password age report", Step);
-        UiQuery.ClickButton(report, "Close", Step);
-        if (!UiQuery.WaitClosed(report, Step))
-            throw new InvalidOperationException("Password age report did not close.");
+        UiQuery.ClickUntilClosed(report, "Close", Step);
     }
 
     private static void ReuseCheck()
@@ -39,9 +37,7 @@ internal static class ReportTests
         // prompt appears per record while it computes.
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(5));
         var check = UiQuery.FindWindow("Password reuse check", Step);
-        UiQuery.ClickButton(check, "Close", Step);
-        if (!UiQuery.WaitClosed(check, Step))
-            throw new InvalidOperationException("Password reuse check did not close.");
+        UiQuery.ClickUntilClosed(check, "Close", Step);
     }
 
     private static void BackupStatus()
@@ -50,9 +46,7 @@ internal static class ReportTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Backup status…");
         var status = UiQuery.FindWindow("Backup status", Step);
-        UiQuery.ClickButton(status, "Close", Step);
-        if (!UiQuery.WaitClosed(status, Step))
-            throw new InvalidOperationException("Backup status did not close.");
+        UiQuery.ClickUntilClosed(status, "Close", Step);
     }
 
     private static void BackupVerifyCancel()
@@ -63,9 +57,7 @@ internal static class ReportTests
         var status = UiQuery.FindWindow("Backup status", Step);
         UiQuery.ClickButton(status, "Verify backup…", Step);
         VaultFlows.CancelNativeDialog("Open");
-        UiQuery.ClickButton(status, "Close", Step);
-        if (!UiQuery.WaitClosed(status, Step))
-            throw new InvalidOperationException("Backup status did not close.");
+        UiQuery.ClickUntilClosed(status, "Close", Step);
     }
 
     private static void DeploymentSave()
@@ -87,9 +79,7 @@ internal static class ReportTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "About", "License…");
         var about = UiQuery.FindWindow("About Vaultee — License", Step);
-        UiQuery.ClickButton(about, "Close", Step);
-        if (!UiQuery.WaitClosed(about, Step))
-            throw new InvalidOperationException("License dialog did not close.");
+        UiQuery.ClickUntilClosed(about, "Close", Step);
     }
 
     private static void RecoverySheetPrintCancel()
@@ -101,9 +91,7 @@ internal static class ReportTests
         Assert.Equal(E2EContext.CurrentPhrase, VaultFlows.ReadRecoverySheet(sheet));
         UiQuery.ClickButton(sheet, "Print…", Step);
         var print = UiQuery.FindWindow("Print", Step);
-        UiQuery.ClickButton(print, "Cancel", Step);
-        if (!UiQuery.WaitClosed(print, Step))
-            throw new InvalidOperationException("Native print dialog did not close on Cancel.");
+        UiQuery.ClickUntilClosed(print, "Cancel", Step);
         VaultFlows.CloseRecoverySheet(sheet);
     }
 }

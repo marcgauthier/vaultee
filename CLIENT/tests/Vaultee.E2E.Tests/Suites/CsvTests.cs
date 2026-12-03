@@ -30,13 +30,9 @@ internal static class CsvTests
         UiQuery.MenuClick(main, "File", "Import from CSV…");
         VaultFlows.NativeFileDialog("Open", E2EContext.CsvFile, save: false);
         var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
-        UiQuery.ClickButton(mapping, "Continue", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close.");
+        UiQuery.ClickUntilClosed(mapping, "Continue", Step);
         var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
-        UiQuery.ClickButton(preview, "Import selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("CSV preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Import selected", Step);
         VaultFlows.AnswerMessage("Import from CSV", "OK");
         var pin = UiQuery.FindWindow("Set record pin", Step);
         VaultFlows.TypeCreatePin(pin, E2EContext.CsvBatchPin);
@@ -55,15 +51,11 @@ internal static class CsvTests
         UiQuery.MenuClick(main, "File", "Import from CSV…");
         VaultFlows.NativeFileDialog("Open", E2EContext.CsvFile, save: false);
         var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
-        UiQuery.ClickButton(mapping, "Continue", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close.");
+        UiQuery.ClickUntilClosed(mapping, "Continue", Step);
         var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
         var import = UiQuery.Find(preview, "Import selected", System.Windows.Automation.ControlType.Button, Step);
         Assert.False(import.Current.IsEnabled, "Duplicate-only import should disable Import selected.");
-        UiQuery.ClickButton(preview, "Cancel", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("CSV preview did not close on Cancel.");
+        UiQuery.ClickUntilClosed(preview, "Cancel", Step);
     }
 
     private static void MappingRequiresName()
@@ -76,9 +68,7 @@ internal static class CsvTests
         UiQuery.SelectComboItem(mapping, "Name column", "(ignore)", Step);
         var cont = UiQuery.Find(mapping, "Continue", System.Windows.Automation.ControlType.Button, Step);
         Assert.False(cont.Current.IsEnabled, "Unmapped Name column should disable Continue.");
-        UiQuery.ClickButton(mapping, "Cancel", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close on Cancel.");
+        UiQuery.ClickUntilClosed(mapping, "Cancel", Step);
     }
 
     private static void PreviewCancel()
@@ -90,13 +80,9 @@ internal static class CsvTests
         UiQuery.MenuClick(main, "File", "Import from CSV…");
         VaultFlows.NativeFileDialog("Open", file, save: false);
         var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
-        UiQuery.ClickButton(mapping, "Continue", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close.");
+        UiQuery.ClickUntilClosed(mapping, "Continue", Step);
         var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
-        UiQuery.ClickButton(preview, "Cancel", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("CSV preview did not close on Cancel.");
+        UiQuery.ClickUntilClosed(preview, "Cancel", Step);
         Thread.Sleep(500);
         Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), "E2E CancelledCsv"),
             "Cancelled CSV preview imported entries.");
@@ -111,17 +97,13 @@ internal static class CsvTests
         UiQuery.MenuClick(main, "File", "Import from CSV…");
         VaultFlows.NativeFileDialog("Open", file, save: false);
         var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
-        UiQuery.ClickButton(mapping, "Continue", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close.");
+        UiQuery.ClickUntilClosed(mapping, "Continue", Step);
         var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
         var skipped = UiQuery.Find(preview, "Skipped rows", Step);
         var value = (System.Windows.Automation.ValuePattern)skipped.GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
         Assert.True(value.Current.Value.Contains("Line 3", StringComparison.Ordinal),
             "Nameless CSV row was not reported skipped.");
-        UiQuery.ClickButton(preview, "Cancel", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("CSV preview did not close on Cancel.");
+        UiQuery.ClickUntilClosed(preview, "Cancel", Step);
         Thread.Sleep(500);
         Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), "E2E CsvOk"),
             "Cancelled CSV preview imported entries.");
@@ -134,17 +116,13 @@ internal static class CsvTests
         UiQuery.MenuClick(main, "File", "Import from CSV…");
         VaultFlows.NativeFileDialog("Open", E2EContext.CsvFile, save: false);
         var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
-        UiQuery.ClickButton(mapping, "Continue", Step);
-        if (!UiQuery.WaitClosed(mapping, Step))
-            throw new InvalidOperationException("CSV mapping did not close.");
+        UiQuery.ClickUntilClosed(mapping, "Continue", Step);
         var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
         var rows = UiQuery.FindAll(preview, System.Windows.Automation.ControlType.ListItem);
         Assert.True(rows.Count >= 2, "Duplicate preview should list both rows.");
         foreach (var row in rows)
             UiQuery.SetRowChecked(row, true);
-        UiQuery.ClickButton(preview, "Import selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("CSV preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Import selected", Step);
         VaultFlows.AnswerMessage("Import from CSV", "OK");
         var pin = UiQuery.FindWindow("Set record pin", Step);
         VaultFlows.TypeCreatePin(pin, E2EContext.CsvBatchPin);

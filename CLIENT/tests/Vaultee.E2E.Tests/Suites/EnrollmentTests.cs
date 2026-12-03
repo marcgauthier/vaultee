@@ -24,9 +24,7 @@ internal static class EnrollmentTests
         UiQuery.Click(tpm);
         UiQuery.ClickButton(first, "Restore from backup…", UiQuery.DefaultTimeout);
         var certs = UiQuery.FindWindow("Optional recovery card", UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(certs, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(certs, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Recovery card dialog did not close on Cancel.");
+        UiQuery.ClickUntilClosed(certs, "Cancel", UiQuery.DefaultTimeout);
         Assert.True(UiQuery.TryFindWindow(FirstRun) is not null, "First-run window should still be open.");
         CloseFirstRun(first);
         Assert.False(File.Exists(Path.Combine(ProfileGuard.VaultDirectory, "vault.vlt")),
@@ -44,9 +42,7 @@ internal static class EnrollmentTests
         UiQuery.ClickButton(certs, "Continue", UiQuery.DefaultTimeout);
         VaultFlows.AnswerMessage("TPM recovery", "Yes");
         var pin = UiQuery.FindWindow("Set vault pin", UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(pin, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(pin, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("PIN dialog did not close on Cancel.");
+        UiQuery.ClickUntilClosed(pin, "Cancel", UiQuery.DefaultTimeout);
         Assert.True(UiQuery.TryFindWindow(FirstRun) is not null, "First-run window should still be open.");
         CloseFirstRun(first);
         Assert.False(File.Exists(Path.Combine(ProfileGuard.VaultDirectory, "vault.vlt")),

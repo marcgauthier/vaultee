@@ -45,6 +45,21 @@ internal static class RestoreTests
         VaultFlows.NativeFileDialog("Open", archive, save: false);
         VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
         VaultFlows.AnswerMessage("Choose archive signing certificate", "No");
+        Thread.Sleep(3000);
+        foreach (System.Windows.Automation.AutomationElement window in UiQuery.Desktop.FindAll(
+            System.Windows.Automation.TreeScope.Children,
+            new System.Windows.Automation.PropertyCondition(
+                System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                System.Windows.Automation.ControlType.Window)))
+        {
+            try
+            {
+                Console.WriteLine($"SNAPSHOT Window '{window.Current.Name}' class '{window.Current.ClassName}'");
+            }
+            catch (System.Windows.Automation.ElementNotAvailableException)
+            {
+            }
+        }
         // Try platform certificates newest-first until the archive
         // accepts one as its signer; dismiss rejections and continue.
         bool accepted = false;
@@ -63,9 +78,7 @@ internal static class RestoreTests
         Assert.True(accepted, "No TPM certificate was accepted as the archive signer.");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "OK");
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(8));
         if (!UiQuery.WaitClosed(first, UiQuery.SlowTimeout))

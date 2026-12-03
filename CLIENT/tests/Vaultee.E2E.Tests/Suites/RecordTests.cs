@@ -63,9 +63,7 @@ internal static class RecordTests
         UiQuery.TypeInto(dialog, "Password", E2EContext.StrongPassword, Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         AnswerValidation(dialog, "Add password", "Name is required.");
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Add password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void EmptyPasswordRejected()
@@ -77,9 +75,7 @@ internal static class RecordTests
         UiQuery.TypeInto(dialog, "Name", "E2E NoPass", Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         AnswerValidation(dialog, "Add password", "Password is required.");
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Add password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
         Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), "E2E NoPass"),
             "Rejected record appeared in the list.");
     }
@@ -95,9 +91,7 @@ internal static class RecordTests
         UiQuery.TypeInto(dialog, "Tags", new string('t', 1025), Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         AnswerValidation(dialog, "Add password", "Tags are too long or too many.");
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Add password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void WeakPasswordSaveAnyway()
@@ -111,9 +105,7 @@ internal static class RecordTests
         UiQuery.TypeInto(dialog, "Password", "password", Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         var weak = UiQuery.FindWindow("Weak password", Step);
-        UiQuery.ClickButton(weak, "Save anyway", Step);
-        if (!UiQuery.WaitClosed(weak, Step))
-            throw new InvalidOperationException("Weak password dialog did not close.");
+        UiQuery.ClickUntilClosed(weak, "Save anyway", Step);
         var pin = UiQuery.FindWindow("Set record pin", Step);
         VaultFlows.TypeCreatePin(pin, E2EContext.RecordPinB);
         if (!UiQuery.WaitClosed(dialog, Step))
@@ -172,9 +164,7 @@ internal static class RecordTests
         var pin = UiQuery.FindWindow("Record PIN required", Step);
         VaultFlows.TypeAccessPin(pin, E2EContext.RecordPinA);
         var view = UiQuery.FindWindow("View password", Step);
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void ViewNote()
@@ -186,9 +176,7 @@ internal static class RecordTests
         var pin = UiQuery.FindWindow("Record PIN required", Step);
         VaultFlows.TypeAccessPin(pin, E2EContext.RecordPinC);
         var view = UiQuery.FindWindow("View secure note", Step);
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View secure note did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void EditNotes()
@@ -254,9 +242,7 @@ internal static class RecordTests
         var dialog = UiQuery.FindWindow("Add password", Step);
         UiQuery.TypeInto(dialog, "Name", name, Step);
         UiQuery.TypeInto(dialog, "Password", E2EContext.StrongPassword, Step);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Add password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
         Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), name),
             "Cancelled add created a record.");
     }
@@ -275,9 +261,7 @@ internal static class RecordTests
         Thread.Sleep(120);
         NativeInput.Key(NativeInput.VK_END);
         UiQuery.TypeRaw(" Cancelled-edit.");
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Replace password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
 
         var live = VaultFlows.MainWindow();
         VaultFlows.SelectListItem(live, E2EContext.RecordNameA);
@@ -289,9 +273,7 @@ internal static class RecordTests
         var value = (ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern);
         Assert.False(value.Current.Value.Contains("Cancelled-edit.", StringComparison.Ordinal),
             "Cancelled edit changed the notes.");
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void ShowAutohide()
@@ -320,9 +302,7 @@ internal static class RecordTests
                 Thread.Sleep(300);
             }
             Assert.True(hidden, "Revealed password did not auto-hide.");
-            UiQuery.ClickButton(view, "Close", Step);
-            if (!UiQuery.WaitClosed(view, Step))
-                throw new InvalidOperationException("View password did not close.");
+            UiQuery.ClickUntilClosed(view, "Close", Step);
         }
         finally
         {
@@ -336,9 +316,7 @@ internal static class RecordTests
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
         VaultFlows.TypeSettingValue(settings, 3, seconds);
-        UiQuery.ClickButton(settings, "Save", Step);
-        if (!UiQuery.WaitClosed(settings, Step))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(settings, "Save", Step);
     }
 
     private static void DialogCopy()
@@ -354,9 +332,7 @@ internal static class RecordTests
         Thread.Sleep(500);
         Assert.Equal(E2EContext.StrongPassword, ReadClipboardText());
         System.Windows.Forms.Clipboard.Clear();
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void LimitCustom()
@@ -376,9 +352,7 @@ internal static class RecordTests
         Thread.Sleep(80);
         NativeInput.TypeText("45");
         Thread.Sleep(120);
-        UiQuery.ClickButton(dialog, "OK", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Replace password did not close.");
+        UiQuery.ClickUntilClosed(dialog, "OK", Step);
 
         var live = VaultFlows.MainWindow();
         VaultFlows.SelectListItem(live, E2EContext.RecordNameA);
@@ -390,9 +364,7 @@ internal static class RecordTests
         var value = (ValuePattern)combo.GetCurrentPattern(ValuePattern.Pattern);
         Assert.True(value.Current.Value.Contains("Custom", StringComparison.Ordinal),
             "Custom age limit did not persist.");
-        UiQuery.ClickButton(reopened, "Cancel", Step);
-        if (!UiQuery.WaitClosed(reopened, Step))
-            throw new InvalidOperationException("Replace password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(reopened, "Cancel", Step);
     }
 
     private static void MultiDelete()
@@ -445,9 +417,7 @@ internal static class RecordTests
         UiQuery.SelectComboItem(dialog, "Account MFA status", "Enabled", Step);
         UiQuery.CheckBox(dialog, "Authenticator app", true, Step);
         UiQuery.TypeInto(dialog, "Authenticator app hint", "e2e work phone", Step);
-        UiQuery.ClickButton(dialog, "OK", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Replace password did not close.");
+        UiQuery.ClickUntilClosed(dialog, "OK", Step);
     }
 
     private static void MfaViewShows()
@@ -465,9 +435,7 @@ internal static class RecordTests
         var hint = UiQuery.Find(view, "Authenticator app hint", Step);
         var value = (ValuePattern)hint.GetCurrentPattern(ValuePattern.Pattern);
         Assert.Equal("e2e work phone", value.Current.Value);
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void NoteContentRequired()
@@ -482,9 +450,7 @@ internal static class RecordTests
         Thread.Sleep(1000);
         NativeInput.Key(NativeInput.VK_RETURN);
         Thread.Sleep(500);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Add secure note did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
         Thread.Sleep(500);
         Assert.Equal(before, CountListItems(VaultFlows.MainWindow(), E2EContext.NoteListName));
     }
@@ -542,9 +508,7 @@ internal static class RecordTests
                     {
                         if (UiQuery.ReadLabel(label).StartsWith(messageStart, StringComparison.Ordinal))
                         {
-                            UiQuery.ClickButton(candidate, "OK", Step);
-                            if (!UiQuery.WaitClosed(candidate, Step))
-                                throw new InvalidOperationException("Validation message did not close.");
+                            UiQuery.ClickUntilClosed(candidate, "OK", Step);
                             return;
                         }
                     }

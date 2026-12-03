@@ -57,9 +57,7 @@ internal static class RevocationTests
             }
         }
         Assert.True(warned, "Compromised-signer warning missing on view.");
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
 
         // Writes fail closed before any PIN prompt once revoked.
         var writer = VaultFlows.MainWindow();

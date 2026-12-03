@@ -51,18 +51,14 @@ internal static class PolicyTests
             var choice = UiQuery.FindWindow("Portable export", Step);
             var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
             UiQuery.Click(radio);
-            UiQuery.ClickButton(choice, "OK", Step);
-            if (!UiQuery.WaitClosed(choice, Step))
-                throw new InvalidOperationException("Portable export choice did not close.");
+            UiQuery.ClickUntilClosed(choice, "OK", Step);
             VaultFlows.NativeFileDialog("Save As", System.IO.Path.Combine(E2EContext.TempRoot, "e2e-floor.vaultee"), save: true);
             var password = UiQuery.FindWindow("Export password", Step);
             UiQuery.TypeInto(password, "Export password", "twelve-chars", Step);
             UiQuery.TypeInto(password, "Confirm export password", "twelve-chars", Step);
             UiQuery.ClickButton(password, "OK", Step);
             VaultFlows.AnswerMessageExcluding("Export password", "OK", password);
-            UiQuery.ClickButton(password, "Cancel", Step);
-            if (!UiQuery.WaitClosed(password, Step))
-                throw new InvalidOperationException("Export password did not close on Cancel.");
+            UiQuery.ClickUntilClosed(password, "Cancel", Step);
         }
         finally
         {
@@ -106,9 +102,7 @@ internal static class PolicyTests
             UiQuery.MenuClick(main, "File", "Export encrypted vault…");
             VaultFlows.NativeFileDialog("Save As", file, save: true);
             var pin = UiQuery.FindWindow("Vault PIN required", Step);
-            UiQuery.ClickButton(pin, "Cancel", Step);
-            if (!UiQuery.WaitClosed(pin, Step))
-                throw new InvalidOperationException("Reauth PIN did not close on Cancel.");
+            UiQuery.ClickUntilClosed(pin, "Cancel", Step);
             Thread.Sleep(500);
             Assert.False(System.IO.File.Exists(file), "Cancelled reauth wrote an export file.");
         }

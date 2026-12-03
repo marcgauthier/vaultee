@@ -27,9 +27,7 @@ internal static class GeneratorTests
         var dialog = UiQuery.FindWindow("Generate password", Step);
         UiQuery.ClickButton(dialog, "Generate", Step);
         Thread.Sleep(300);
-        UiQuery.ClickButton(dialog, "Use", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Generate password did not close on Use.");
+        UiQuery.ClickUntilClosed(dialog, "Use", Step);
     }
 
     private static void FileGenerateCopy()
@@ -44,9 +42,7 @@ internal static class GeneratorTests
         Thread.Sleep(500);
         Assert.True(ReadClipboardText().Length > 0, "Generate+Copy left the clipboard empty.");
         System.Windows.Forms.Clipboard.Clear();
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Generate password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void ToggleClasses()
@@ -61,9 +57,7 @@ internal static class GeneratorTests
         var result = UiQuery.Find(dialog, "Generated password", Step);
         var value = (ValuePattern)result.GetCurrentPattern(ValuePattern.Pattern);
         Assert.Equal(24, value.Current.Value.Length);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Generate password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void CustomLength()
@@ -85,9 +79,7 @@ internal static class GeneratorTests
         var result = UiQuery.Find(dialog, "Generated password", Step);
         var value = (ValuePattern)result.GetCurrentPattern(ValuePattern.Pattern);
         Assert.Equal(32, value.Current.Value.Length);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Generate password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void OpenCancel()
@@ -96,9 +88,7 @@ internal static class GeneratorTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Generate password…");
         var dialog = UiQuery.FindWindow("Generate password", Step);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Generate password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
     }
 
     private static void InRecordFills()
@@ -113,9 +103,7 @@ internal static class GeneratorTests
         var generator = UiQuery.FindWindow("Generate password", Step);
         UiQuery.ClickButton(generator, "Generate", Step);
         Thread.Sleep(300);
-        UiQuery.ClickButton(generator, "Use", Step);
-        if (!UiQuery.WaitClosed(generator, Step))
-            throw new InvalidOperationException("Generate password did not close on Use.");
+        UiQuery.ClickUntilClosed(generator, "Use", Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         var pin = UiQuery.FindWindow("Set record pin", Step);
         VaultFlows.TypeCreatePin(pin, E2EContext.RecordPinB);

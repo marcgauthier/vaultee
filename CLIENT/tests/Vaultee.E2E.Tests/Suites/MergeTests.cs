@@ -51,13 +51,9 @@ internal static class MergeTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         var preview = UiQuery.FindWindow("Recover selected entries", Step);
-        UiQuery.ClickButton(preview, "Recover selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("Merge preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.NoteListName),
@@ -99,9 +95,7 @@ internal static class MergeTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         var preview = UiQuery.FindWindow("Recover selected entries", Step);
         var row = FindPreviewRow(preview, E2EContext.RecordNameA);
         UiQuery.Click(row);
@@ -109,9 +103,7 @@ internal static class MergeTests
         UiQuery.ClickButton(preview, "Action…", Step);
         VaultFlows.ClickPopupItem("Keep both copies");
         Thread.Sleep(300);
-        UiQuery.ClickButton(preview, "Recover selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("Merge preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
         Assert.Equal(2, CountListItems(VaultFlows.MainWindow(), "E2E Bank"));
@@ -137,13 +129,9 @@ internal static class MergeTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         var preview = UiQuery.FindWindow("Recover selected entries", Step);
-        UiQuery.ClickButton(preview, "Cancel", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("Merge preview did not close on Cancel.");
+        UiQuery.ClickUntilClosed(preview, "Cancel", Step);
         Thread.Sleep(500);
     }
 
@@ -162,9 +150,7 @@ internal static class MergeTests
         Thread.Sleep(120);
         NativeInput.Key(NativeInput.VK_END);
         UiQuery.TypeRaw(" Skiptest.");
-        UiQuery.ClickButton(dialog, "OK", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Replace password did not close.");
+        UiQuery.ClickUntilClosed(dialog, "OK", Step);
 
         var live = VaultFlows.MainWindow();
         UiQuery.MenuClick(live, "File", "Recover selected entries…");
@@ -173,18 +159,14 @@ internal static class MergeTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         var preview = UiQuery.FindWindow("Recover selected entries", Step);
         UiQuery.Click(FindPreviewRow(preview, E2EContext.RecordNameA));
         Thread.Sleep(300);
         UiQuery.ClickButton(preview, "Action…", Step);
         VaultFlows.ClickPopupItem("Skip this entry");
         Thread.Sleep(300);
-        UiQuery.ClickButton(preview, "Recover selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("Merge preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
         Thread.Sleep(1000);
         Assert.True(ReadRecordNotes(E2EContext.RecordNameA).Contains("Skiptest.", StringComparison.Ordinal),
             "Skipped merge changed the record.");
@@ -200,13 +182,9 @@ internal static class MergeTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         var preview = UiQuery.FindWindow("Recover selected entries", Step);
-        UiQuery.ClickButton(preview, "Recover selected", Step);
-        if (!UiQuery.WaitClosed(preview, Step))
-            throw new InvalidOperationException("Merge preview did not close.");
+        UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
         Assert.False(ReadRecordNotes(E2EContext.RecordNameA).Contains("Skiptest.", StringComparison.Ordinal),
@@ -224,9 +202,7 @@ internal static class MergeTests
         var field = UiQuery.Find(view, "Notes", Step);
         var value = (ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern);
         string text = value.Current.Value;
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
         return text;
     }
 

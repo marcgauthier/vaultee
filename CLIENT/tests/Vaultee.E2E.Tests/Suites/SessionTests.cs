@@ -45,9 +45,7 @@ internal static class SessionTests
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
         VaultFlows.TypeSettingValue(settings, 1, minutes);
-        UiQuery.ClickButton(settings, "Save", Step);
-        if (!UiQuery.WaitClosed(settings, Step))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(settings, "Save", Step);
     }
 
     private static void CloseTrayRestore()

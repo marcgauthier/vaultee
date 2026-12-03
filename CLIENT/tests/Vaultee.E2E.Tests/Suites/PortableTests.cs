@@ -26,9 +26,7 @@ internal static class PortableTests
             File.Delete(E2EContext.PortableCodeFile);
         UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
         var choice = UiQuery.FindWindow("Portable export", Step);
-        UiQuery.ClickButton(choice, "OK", Step);
-        if (!UiQuery.WaitClosed(choice, Step))
-            throw new InvalidOperationException("Portable export choice did not close.");
+        UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", E2EContext.PortableCodeFile, save: true);
         var sheet = UiQuery.FindWindow("Portable export code", UiQuery.SlowTimeout);
         string code = VaultFlows.ReadRecoverySheet(sheet);
@@ -48,14 +46,10 @@ internal static class PortableTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var code = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(code, "Export code", E2EContext.PortableCode, Step);
-        UiQuery.ClickButton(code, "OK", Step);
-        if (!UiQuery.WaitClosed(code, Step))
-            throw new InvalidOperationException("Export code entry did not close.");
+        UiQuery.ClickUntilClosed(code, "OK", Step);
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "OK");
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
@@ -74,16 +68,12 @@ internal static class PortableTests
         var choice = UiQuery.FindWindow("Portable export", Step);
         var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
         UiQuery.Click(radio);
-        UiQuery.ClickButton(choice, "OK", Step);
-        if (!UiQuery.WaitClosed(choice, Step))
-            throw new InvalidOperationException("Portable export choice did not close.");
+        UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", E2EContext.PortablePasswordFile, save: true);
         var password = UiQuery.FindWindow("Export password", Step);
         UiQuery.TypeInto(password, "Export password", E2EContext.ExportPassword, Step);
         UiQuery.TypeInto(password, "Confirm export password", E2EContext.ExportPassword, Step);
-        UiQuery.ClickButton(password, "OK", Step);
-        if (!UiQuery.WaitClosed(password, Step))
-            throw new InvalidOperationException("Export password did not close.");
+        UiQuery.ClickUntilClosed(password, "OK", Step);
         Thread.Sleep(1500);
         Assert.True(File.Exists(E2EContext.PortablePasswordFile), "Password portable export was not written.");
     }
@@ -98,14 +88,10 @@ internal static class PortableTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var password = UiQuery.FindWindow("Export password", Step);
         UiQuery.TypeInto(password, "Export password", E2EContext.ExportPassword, Step);
-        UiQuery.ClickButton(password, "OK", Step);
-        if (!UiQuery.WaitClosed(password, Step))
-            throw new InvalidOperationException("Export password entry did not close.");
+        UiQuery.ClickUntilClosed(password, "OK", Step);
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "OK");
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
@@ -122,18 +108,14 @@ internal static class PortableTests
         var choice = UiQuery.FindWindow("Portable export", Step);
         var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
         UiQuery.Click(radio);
-        UiQuery.ClickButton(choice, "OK", Step);
-        if (!UiQuery.WaitClosed(choice, Step))
-            throw new InvalidOperationException("Portable export choice did not close.");
+        UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", rejected, save: true);
         var password = UiQuery.FindWindow("Export password", Step);
         UiQuery.TypeInto(password, "Export password", E2EContext.ExportPassword, Step);
         UiQuery.TypeInto(password, "Confirm export password", E2EContext.ExportPassword + "x", Step);
         UiQuery.ClickButton(password, "OK", Step);
         VaultFlows.AnswerMessageExcluding("Export password", "OK", password);
-        UiQuery.ClickButton(password, "Cancel", Step);
-        if (!UiQuery.WaitClosed(password, Step))
-            throw new InvalidOperationException("Export password did not close on Cancel.");
+        UiQuery.ClickUntilClosed(password, "Cancel", Step);
         Thread.Sleep(500);
         Assert.False(File.Exists(rejected), "Mismatched export password wrote a file.");
     }
@@ -144,9 +126,7 @@ internal static class PortableTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
         var choice = UiQuery.FindWindow("Portable export", Step);
-        UiQuery.ClickButton(choice, "Cancel", Step);
-        if (!UiQuery.WaitClosed(choice, Step))
-            throw new InvalidOperationException("Portable export choice did not close on Cancel.");
+        UiQuery.ClickUntilClosed(choice, "Cancel", Step);
         Thread.Sleep(500);
         Assert.True(UiQuery.TryFindWindow("Save As") is null,
             "Choice-cancel opened a save dialog.");

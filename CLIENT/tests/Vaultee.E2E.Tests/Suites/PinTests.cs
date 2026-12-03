@@ -35,9 +35,7 @@ internal static class PinTests
         var pin = UiQuery.FindWindow("Record PIN required", Step);
         VaultFlows.TypeAccessPin(pin, E2EContext.RecordPinNew);
         var view = UiQuery.FindWindow("View password", Step);
-        UiQuery.ClickButton(view, "Close", Step);
-        if (!UiQuery.WaitClosed(view, Step))
-            throw new InvalidOperationException("View password did not close.");
+        UiQuery.ClickUntilClosed(view, "Close", Step);
     }
 
     private static void ViewWrongRejected()

@@ -69,9 +69,7 @@ internal static class SearchGroupTests
         VaultFlows.ContextMenuClick(groups, "New group…");
         var dialog = UiQuery.FindWindow("New group", Step);
         UiQuery.TypeInto(dialog, "Group name", "e2e-new", Step);
-        UiQuery.ClickButton(dialog, "OK", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("New group did not close.");
+        UiQuery.ClickUntilClosed(dialog, "OK", Step);
         Thread.Sleep(600);
 
         var live = VaultFlows.MainWindow();
@@ -83,9 +81,7 @@ internal static class SearchGroupTests
         VaultFlows.ContextMenuClick(FindTreeNode(refound, "e2e-new ("), "Rename…");
         var rename = UiQuery.FindWindow("Rename group", Step);
         UiQuery.TypeInto(rename, "Group name", "e2e-renamed", Step);
-        UiQuery.ClickButton(rename, "OK", Step);
-        if (!UiQuery.WaitClosed(rename, Step))
-            throw new InvalidOperationException("Rename group did not close.");
+        UiQuery.ClickUntilClosed(rename, "OK", Step);
         Thread.Sleep(600);
 
         var relive = VaultFlows.MainWindow();
@@ -175,9 +171,7 @@ internal static class SearchGroupTests
         UiQuery.TypeInto(dialog, "Group name", "bad,name", Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         VaultFlows.AnswerMessageExcluding("Rename group", "OK", dialog);
-        UiQuery.ClickButton(dialog, "Cancel", Step);
-        if (!UiQuery.WaitClosed(dialog, Step))
-            throw new InvalidOperationException("Rename group did not close on Cancel.");
+        UiQuery.ClickUntilClosed(dialog, "Cancel", Step);
         Thread.Sleep(400);
         var live = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
         Assert.True(HasTreeNode(live, "e2e ("), "Failed rename lost the e2e group.");

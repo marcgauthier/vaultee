@@ -25,9 +25,7 @@ internal static class SettingsTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(settings, "Save", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(settings, "Save", UiQuery.DefaultTimeout);
     }
 
     private static void PreferencesPersist()
@@ -39,15 +37,11 @@ internal static class SettingsTests
         string[] values = ["0", "120", "31", "16"];
         for (int row = 0; row < values.Length; row++)
             VaultFlows.TypeSettingValue(settings, row, values[row]);
-        UiQuery.ClickButton(settings, "Save", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(settings, "Save", UiQuery.DefaultTimeout);
 
         UiQuery.MenuClick(main, "File", "Settings…");
         var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Cancel.");
+        UiQuery.ClickUntilClosed(reopened, "Cancel", UiQuery.DefaultTimeout);
         using var saved = ReadSettingsFile();
         Assert.Equal(0, saved.RootElement.GetProperty("PinCacheMinutes").GetInt32());
         Assert.Equal(120, saved.RootElement.GetProperty("IdleLockMinutes").GetInt32());
@@ -74,17 +68,13 @@ internal static class SettingsTests
             throw new TestSkippedException("Launch at login is machine-managed on this computer.");
         }
         UiQuery.CheckBox(settings, "Launch at Windows login", true, UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(settings, "Save", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(settings, "Save", UiQuery.DefaultTimeout);
         Assert.True(ReadRunValue() is not null, "Launch at login did not write the Run value.");
 
         UiQuery.MenuClick(main, "File", "Settings…");
         var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
         UiQuery.CheckBox(reopened, "Launch at Windows login", false, UiQuery.DefaultTimeout);
-        UiQuery.ClickButton(reopened, "Save", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Save.");
+        UiQuery.ClickUntilClosed(reopened, "Save", UiQuery.DefaultTimeout);
         Assert.True(ReadRunValue() is null, "Launch at login did not remove the Run value.");
     }
 
@@ -104,9 +94,7 @@ internal static class SettingsTests
         Assert.True(combos.Count >= 3, "Expected encryption/signing/recovery combos.");
         for (int i = 0; i < 3; i++)
             Assert.False(combos[i].Current.IsEnabled, "Hardware-enrolled vault must lock its certificate picks.");
-        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Cancel.");
+        UiQuery.ClickUntilClosed(settings, "Cancel", UiQuery.DefaultTimeout);
     }
 
     private static void PqFingerprintShown()
@@ -118,9 +106,7 @@ internal static class SettingsTests
         var box = UiQuery.Find(settings, "Post-quantum key fingerprint", UiQuery.DefaultTimeout);
         var value = (System.Windows.Automation.ValuePattern)box.GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
         Assert.True(value.Current.Value.Length > 0, "PQ fingerprint field is empty.");
-        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Cancel.");
+        UiQuery.ClickUntilClosed(settings, "Cancel", UiQuery.DefaultTimeout);
     }
 
     private static void CancelDiscards()
@@ -130,9 +116,7 @@ internal static class SettingsTests
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
         VaultFlows.TypeSettingValue(settings, 1, "5");
-        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Cancel.");
+        UiQuery.ClickUntilClosed(settings, "Cancel", UiQuery.DefaultTimeout);
 
         using var saved = ReadSettingsFile();
         Assert.Equal(120, saved.RootElement.GetProperty("IdleLockMinutes").GetInt32());

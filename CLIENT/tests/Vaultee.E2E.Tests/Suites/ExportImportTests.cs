@@ -58,9 +58,7 @@ internal static class ExportImportTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "OK");
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
@@ -83,9 +81,7 @@ internal static class ExportImportTests
         VaultFlows.AnswerMessageExcluding("Vault master required", "OK", phrase);
         Assert.True(UiQuery.TryFindWindow("Vault master required") is not null,
             "Invalid phrase closed the entry form.");
-        UiQuery.ClickButton(phrase, "Cancel", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close on Cancel.");
+        UiQuery.ClickUntilClosed(phrase, "Cancel", Step);
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
             "Aborted import damaged the vault.");
@@ -124,9 +120,7 @@ internal static class ExportImportTests
         VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
-        UiQuery.ClickButton(phrase, "Cancel", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close on Cancel.");
+        UiQuery.ClickUntilClosed(phrase, "Cancel", Step);
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
             "Phrase-cancelled import damaged the vault.");
@@ -142,9 +136,7 @@ internal static class ExportImportTests
         VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
-        UiQuery.ClickButton(phrase, "OK", Step);
-        if (!UiQuery.WaitClosed(phrase, Step))
-            throw new InvalidOperationException("Phrase entry did not close.");
+        UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "Cancel");
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),

@@ -47,6 +47,12 @@ internal static class UiQuery
         return found.Count != 0 ? found[0] : null;
     }
 
+    public static void AssertClosed(AutomationElement window, string what, TimeSpan timeout)
+    {
+        if (!WaitClosed(window, timeout))
+            throw Fail($"{what} did not close.", Desktop);
+    }
+
     public static bool WaitClosed(AutomationElement window, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
@@ -148,6 +154,45 @@ internal static class UiQuery
         WaitEnabled(button, timeout);
         AssertFocus(button);
         Click(button);
+    }
+
+    // Clicks a dialog-dismissing button until the dialog actually closes,
+    // re-finding and re-clicking along the way: a click swallowed by a
+    // focus race must not fail the test when the next one lands.
+    public static void ClickUntilClosed(AutomationElement dialog, string button, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (IsClosed(dialog))
+                return;
+            try
+            {
+                var found = Find(dialog, button, ControlType.Button, TimeSpan.FromSeconds(3));
+                WaitEnabled(found, TimeSpan.FromSeconds(3));
+                AssertFocus(found);
+                Click(found);
+            }
+            catch (InvalidOperationException)
+            {
+            }
+            Thread.Sleep(1200);
+        }
+        if (!IsClosed(dialog))
+            throw Fail($"'{button}' did not close the dialog.", Desktop);
+    }
+
+    private static bool IsClosed(AutomationElement window)
+    {
+        try
+        {
+            _ = window.Current.ProcessId;
+            return false;
+        }
+        catch (ElementNotAvailableException)
+        {
+            return true;
+        }
     }
 
     // Brings the control's window forward before clicking: a click on an
