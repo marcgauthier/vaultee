@@ -220,34 +220,73 @@ internal static class UiQuery
     // Opens a menu path with real clicks: File -> "Add password". Every
     // level is resolved as a VISIBLE menu item desktop-wide after really
     // clicking its parent: real dropdowns are popups, and the static tree
-    // also carries invisible items with stale states.
+    // also carries invisible items with stale states. Activates the owner
+    // first and retries each level, since a click on an inactive window
+    // only activates it without opening anything.
     public static void MenuClick(AutomationElement window, params string[] path)
     {
         if (path.Length == 0)
             throw new ArgumentException("Menu path is empty.", nameof(path));
         try
         {
-            _ = window.Current.ProcessId;
+            window.SetFocus();
         }
         catch (ElementNotAvailableException)
         {
             throw Fail("Menu owner window is gone.", Desktop);
         }
+        Thread.Sleep(250);
         for (int level = 0; level < path.Length; level++)
         {
-            var item = FindVisibleMenuItem(path[level], DefaultTimeout);
             if (level < path.Length - 1)
-            {
-                Click(item);
-                Thread.Sleep(400);
-            }
+                OpenSubmenu(path[level], path[level + 1]);
             else
             {
+                var item = FindVisibleMenuItem(path[level], DefaultTimeout);
                 WaitEnabled(item, DefaultTimeout);
                 Click(item);
             }
         }
         Thread.Sleep(300);
+    }
+
+    // Clicks a parent menu until its child dropdown is visibly open, up
+    // to three attempts: a click on an inactive window only activates it.
+    private static void OpenSubmenu(string parent, string child)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var item = FindVisibleMenuItem(parent, TimeSpan.FromSeconds(5));
+            Click(item);
+            Thread.Sleep(400);
+            if (TryFindVisibleMenuItem(child, TimeSpan.FromSeconds(3)) is not null)
+                return;
+        }
+        throw Fail($"Menu '{parent}' did not open '{child}'.", Desktop);
+    }
+
+    private static AutomationElement? TryFindVisibleMenuItem(string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidates = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.NameProperty, name),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
+            foreach (AutomationElement candidate in candidates)
+            {
+                try
+                {
+                    if (!candidate.Current.IsOffscreen)
+                        return candidate;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(200);
+        }
+        return null;
     }
 
     private static AutomationElement FindVisibleMenuItem(string name, TimeSpan timeout)
