@@ -1,0 +1,362 @@
+using System.Windows.Automation;
+
+namespace Vaultee.E2E.Tests.Harness;
+
+// Reusable multi-step user flows: unlock, PIN entry, recovery-sheet
+// reading, native file dialogs, and message boxes. All input stays real.
+internal static class VaultFlows
+{
+    private static readonly TimeSpan Step = UiQuery.DefaultTimeout;
+
+    public static AutomationElement MainWindow()
+    {
+        return AppDriver.WaitForWindow("Vaultee", Step);
+    }
+
+    public static void EnsureApp()
+    {
+        if (!AppDriver.IsRunning)
+        {
+            AppDriver.Launch();
+            Thread.Sleep(1000);
+        }
+        EnsureUnlocked();
+    }
+
+    // If the login window is showing, performs a real typed unlock.
+    public static void EnsureUnlocked()
+    {
+        var login = UiQuery.TryFindWindow("Vaultee — Login");
+        if (login is null)
+            return;
+        UiQuery.ClickButton(login, "Unlock vault", Step);
+        var pin = UiQuery.FindWindow("Vault PIN required", Step);
+        TypeAccessPin(pin, E2EContext.VaultPin);
+        if (!UiQuery.WaitClosed(login, UiQuery.SlowTimeout))
+            throw new InvalidOperationException("Login window did not close after unlock.");
+        MainWindow();
+    }
+
+    public static void LockApp()
+    {
+        var main = MainWindow();
+        UiQuery.MenuClick(main, "File", "Lock");
+        UiQuery.FindWindow("Vaultee — Login", Step);
+    }
+
+    // Types a 6-digit PIN into an Access-mode dialog (auto-submits).
+    public static void TypeAccessPin(AutomationElement dialog, string pin)
+    {
+        string field = dialog.Current.Name.Contains("Vault", StringComparison.Ordinal) ? "Vault PIN" : "Record PIN";
+        UiQuery.TypeInto(dialog, field, pin, Step);
+        if (!UiQuery.WaitClosed(dialog, TimeSpan.FromSeconds(30)))
+            throw UiQuery.Fail("PIN dialog did not submit.", dialog);
+    }
+
+    // Types a 6-digit PIN twice into a Create-mode dialog (auto-submits).
+    public static void TypeCreatePin(AutomationElement dialog, string pin)
+    {
+        bool vault = dialog.Current.Name.Contains("vault", StringComparison.Ordinal);
+        UiQuery.TypeInto(dialog, vault ? "Vault PIN" : "Record PIN", pin, Step);
+        var confirm = UiQuery.Find(dialog, vault ? "Confirm vault pin" : "Confirm record pin", Step);
+        UiQuery.Click(confirm);
+        Thread.Sleep(120);
+        UiQuery.TypeRaw(pin);
+        if (!UiQuery.WaitClosed(dialog, TimeSpan.FromSeconds(30)))
+            throw UiQuery.Fail("PIN create dialog did not submit.", dialog);
+    }
+
+    // Answers sequential per-record PIN prompts, routing each PIN by the
+    // record name shown in the dialog. Stops when no prompt appears.
+    public static void PumpRecordPins(IReadOnlyDictionary<string, string> pinsByName, TimeSpan idle)
+    {
+        DateTime quietUntil = DateTime.UtcNow + idle;
+        int answered = 0;
+        while (DateTime.UtcNow < quietUntil)
+        {
+            var prompt = UiQuery.TryFindWindow("Record PIN required");
+            if (prompt is null)
+            {
+                Thread.Sleep(250);
+                continue;
+            }
+            string name = ReadPinDialogRecord(prompt);
+            if (!pinsByName.TryGetValue(name, out string? pin))
+                throw UiQuery.Fail($"Unexpected PIN prompt for '{name}'.", prompt);
+            if (++answered > 40)
+                throw new InvalidOperationException("Too many PIN prompts; aborting.");
+            TypeAccessPin(prompt, pin);
+            quietUntil = DateTime.UtcNow + idle;
+        }
+    }
+
+    private static string ReadPinDialogRecord(AutomationElement dialog)
+    {
+        foreach (var label in UiQuery.FindAll(dialog, ControlType.Text))
+        {
+            string text = UiQuery.ReadLabel(label);
+            int start = text.IndexOf("PIN for '", StringComparison.Ordinal);
+            if (start >= 0)
+            {
+                start += "PIN for '".Length;
+                int end = text.IndexOf("'.", start, StringComparison.Ordinal);
+                if (end > start)
+                    return text[start..end];
+            }
+        }
+        throw UiQuery.Fail("PIN dialog does not name its record.", dialog);
+    }
+
+    // Reads the 12 numbered words from a recovery sheet. The phrase stays
+    // in memory and is never written to any log.
+    public static string ReadRecoverySheet(AutomationElement sheet)
+    {
+        foreach (var label in UiQuery.FindAll(sheet, ControlType.Text))
+        {
+            string text = UiQuery.ReadLabel(label);
+            if (!text.StartsWith("1. ", StringComparison.Ordinal))
+                continue;
+            var words = new List<string>();
+            foreach (string line in text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                int dot = line.IndexOf(". ", StringComparison.Ordinal);
+                if (dot > 0 && int.TryParse(line[..dot].Trim(), out _))
+                    words.Add(line[(dot + 2)..].Trim());
+            }
+            if (words.Count == 12)
+                return string.Join(' ', words);
+        }
+        throw UiQuery.Fail("Recovery sheet words not found.", sheet);
+    }
+
+    public static void CloseRecoverySheet(AutomationElement sheet)
+    {
+        UiQuery.ClickButton(sheet, "Close", Step);
+        if (!UiQuery.WaitClosed(sheet, Step))
+            throw new InvalidOperationException("Recovery sheet did not close.");
+    }
+
+    // Answers a message box that shares its caption with another window
+    // (validation errors reuse the form caption) by skipping one handle.
+    public static void AnswerMessageExcluding(string title, string button, AutomationElement exclude)
+    {
+        IntPtr skip = exclude.Current.NativeWindowHandle;
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (AutomationElement candidate in UiQuery.Desktop.FindAll(
+                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, title)))
+            {
+                try
+                {
+                    if (candidate.Current.NativeWindowHandle == skip)
+                        continue;
+                    UiQuery.ClickButton(candidate, button, Step);
+                    if (!UiQuery.WaitClosed(candidate, Step))
+                        throw new InvalidOperationException($"Message '{title}' did not close.");
+                    return;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(250);
+        }
+        throw new InvalidOperationException($"Message '{title}' did not appear.");
+    }
+
+    // Clicks a button on a message box, then waits for it to close.
+    public static void AnswerMessage(string title, string button)
+    {
+        var box = UiQuery.FindWindow(title, Step);
+        UiQuery.ClickButton(box, button, Step);
+        if (!UiQuery.WaitClosed(box, Step))
+            throw new InvalidOperationException($"Message '{title}' did not close.");
+    }
+
+    public static bool TryAnswerMessage(string title, string button, TimeSpan wait)
+    {
+        DateTime deadline = DateTime.UtcNow + wait;
+        while (DateTime.UtcNow < deadline)
+        {
+            var box = UiQuery.TryFindWindow(title);
+            if (box is not null)
+            {
+                UiQuery.ClickButton(box, button, Step);
+                if (!UiQuery.WaitClosed(box, Step))
+                    throw new InvalidOperationException($"Message '{title}' did not close.");
+                return true;
+            }
+            Thread.Sleep(250);
+        }
+        return false;
+    }
+
+    // Types a full path into a native Open/Save dialog and confirms.
+    // Native dialogs are found by title; the edit is "File name:".
+    public static void NativeFileDialog(string title, string path, bool save)
+    {
+        var dialog = UiQuery.FindWindow(title, Step);
+        UiQuery.TypeInto(dialog, "File name:", path, Step);
+        string accept = save ? "Save" : "Open";
+        var button = UiQuery.FindAll(dialog, ControlType.Button)
+            .FirstOrDefault(b =>
+            {
+                try { return UiQuery.ReadLabel(b).TrimStart('&') == accept; }
+                catch (ElementNotAvailableException) { return false; }
+            }) ?? throw UiQuery.Fail($"Native dialog has no {accept} button.", dialog);
+        UiQuery.Click(button);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException($"Native dialog '{title}' did not close.");
+    }
+
+    public static void CancelNativeDialog(string title)
+    {
+        var dialog = UiQuery.FindWindow(title, Step);
+        var button = UiQuery.FindAll(dialog, ControlType.Button)
+            .FirstOrDefault(b =>
+            {
+                try { return UiQuery.ReadLabel(b).TrimStart('&') == "Cancel"; }
+                catch (ElementNotAvailableException) { return false; }
+            }) ?? throw UiQuery.Fail("Native dialog has no Cancel button.", dialog);
+        UiQuery.Click(button);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException($"Native dialog '{title}' did not close.");
+    }
+
+    // Finds a vault list row by record name. Exact match first, then
+    // substring, so tag-decorated rows still resolve.
+    public static AutomationElement FindListItem(AutomationElement main, string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var items = UiQuery.FindAll(main, ControlType.ListItem)
+                .Concat(UiQuery.FindAll(main, ControlType.DataItem)).ToList();
+            foreach (var item in items)
+            {
+                try
+                {
+                    if (UiQuery.ReadLabel(item) == name)
+                        return item;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            foreach (var item in items)
+            {
+                try
+                {
+                    if (UiQuery.ReadLabel(item).Contains(name, StringComparison.Ordinal))
+                        return item;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(300);
+        }
+        throw UiQuery.Fail($"List item '{name}' not found.", main);
+    }
+
+    public static bool HasListItem(AutomationElement main, string name)
+    {
+        var items = UiQuery.FindAll(main, ControlType.ListItem)
+            .Concat(UiQuery.FindAll(main, ControlType.DataItem));
+        foreach (var item in items)
+        {
+            try
+            {
+                if (UiQuery.ReadLabel(item).Contains(name, StringComparison.Ordinal))
+                    return true;
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return false;
+    }
+
+    public static void SelectListItem(AutomationElement main, string name)
+    {
+        UiQuery.Click(FindListItem(main, name, Step));
+        Thread.Sleep(200);
+    }
+
+    // Right-clicks an anchor control, then real-clicks a context menu item
+    // by name. WinForms popups live outside the window tree, so the item
+    // is resolved from the desktop.
+    public static void ContextMenuClick(AutomationElement anchor, string itemName)
+    {
+        UiQuery.RightClick(anchor);
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            var popups = UiQuery.Desktop.FindAll(TreeScope.Children,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu));
+            foreach (AutomationElement popup in popups)
+            {
+                var item = UiQuery.TryFind(popup, itemName);
+                if (item is not null)
+                {
+                    UiQuery.Click(item);
+                    Thread.Sleep(300);
+                    return;
+                }
+            }
+            Thread.Sleep(200);
+        }
+        throw new InvalidOperationException($"Context menu item '{itemName}' did not appear.");
+    }
+
+    // Clicks an item in an already-open popup menu (shown by an Action…
+    // button rather than a right-click).
+    public static void ClickPopupItem(string itemName)
+    {
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            var popups = UiQuery.Desktop.FindAll(TreeScope.Children,
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Menu));
+            foreach (AutomationElement popup in popups)
+            {
+                var item = UiQuery.TryFind(popup, itemName);
+                if (item is not null)
+                {
+                    UiQuery.Click(item);
+                    Thread.Sleep(300);
+                    return;
+                }
+            }
+            Thread.Sleep(200);
+        }
+        throw new InvalidOperationException($"Popup menu item '{itemName}' did not appear.");
+    }
+
+    // A visible top-level window with this exact title, skipping hidden
+    // windows (the tray-hidden main window must not shadow message boxes
+    // that share its caption).
+    public static AutomationElement FindVisibleWindow(string title, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidates = UiQuery.Desktop.FindAll(TreeScope.Children,
+                new PropertyCondition(AutomationElement.NameProperty, title));
+            foreach (AutomationElement candidate in candidates)
+            {
+                try
+                {
+                    if (!candidate.Current.IsOffscreen)
+                        return candidate;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(250);
+        }
+        throw UiQuery.Fail($"Visible window '{title}' did not appear.", UiQuery.Desktop);
+    }
+}

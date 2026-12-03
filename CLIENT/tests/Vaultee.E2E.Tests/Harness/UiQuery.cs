@@ -1,0 +1,266 @@
+using System.Text;
+using System.Windows.Automation;
+
+namespace Vaultee.E2E.Tests.Harness;
+
+// UI Automation element discovery plus real-input actions. UIA is used only
+// to FIND controls and read non-secret labels; every click and keystroke
+// goes through NativeInput so the application receives genuine user input.
+// Failure dumps never include control values, which may hold secrets.
+internal static class UiQuery
+{
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan SlowTimeout = TimeSpan.FromSeconds(180);
+
+    public static AutomationElement Desktop => AutomationElement.RootElement;
+
+    public static AutomationElement FindWindow(string title, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        AutomationElement? found = null;
+        while (DateTime.UtcNow < deadline)
+        {
+            found = Desktop.FindFirst(TreeScope.Children,
+                new PropertyCondition(AutomationElement.NameProperty, title));
+            if (found is not null)
+                return found;
+            Thread.Sleep(250);
+        }
+        throw Fail($"Window '{title}' did not appear.", Desktop);
+    }
+
+    public static AutomationElement? TryFindWindow(string title)
+    {
+        return Desktop.FindFirst(TreeScope.Children,
+            new PropertyCondition(AutomationElement.NameProperty, title));
+    }
+
+    public static bool WaitClosed(AutomationElement window, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                _ = window.Current.ProcessId;
+            }
+            catch (ElementNotAvailableException)
+            {
+                return true;
+            }
+            Thread.Sleep(200);
+        }
+        return false;
+    }
+
+    public static AutomationElement Find(AutomationElement root, string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var found = root.FindFirst(TreeScope.Descendants,
+                new PropertyCondition(AutomationElement.NameProperty, name));
+            if (found is not null)
+                return found;
+            Thread.Sleep(200);
+        }
+        throw Fail($"Control '{name}' not found.", root);
+    }
+
+    public static AutomationElement Find(AutomationElement root, string name, ControlType type, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        var condition = new AndCondition(
+            new PropertyCondition(AutomationElement.NameProperty, name),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, type));
+        while (DateTime.UtcNow < deadline)
+        {
+            var found = root.FindFirst(TreeScope.Descendants, condition);
+            if (found is not null)
+                return found;
+            Thread.Sleep(200);
+        }
+        throw Fail($"Control '{name}' ({type.ProgrammaticName}) not found.", root);
+    }
+
+    public static AutomationElement? TryFind(AutomationElement root, string name)
+    {
+        return root.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.NameProperty, name));
+    }
+
+    public static IReadOnlyList<AutomationElement> FindAll(AutomationElement root, ControlType type)
+    {
+        var found = root.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, type));
+        var list = new List<AutomationElement>(found.Count);
+        foreach (AutomationElement element in found)
+            list.Add(element);
+        return list;
+    }
+
+    public static void Click(AutomationElement element)
+    {
+        if (!element.TryGetClickablePoint(out System.Windows.Point point))
+        {
+            var rect = element.Current.BoundingRectangle;
+            if (rect == System.Windows.Rect.Empty)
+                throw Fail("Control has no clickable point.", element);
+            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        }
+        NativeInput.LeftClick((int)point.X, (int)point.Y);
+    }
+
+    public static void RightClick(AutomationElement element)
+    {
+        if (!element.TryGetClickablePoint(out System.Windows.Point point))
+        {
+            var rect = element.Current.BoundingRectangle;
+            if (rect == System.Windows.Rect.Empty)
+                throw Fail("Control has no clickable point.", element);
+            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        }
+        NativeInput.RightClick((int)point.X, (int)point.Y);
+    }
+
+    public static void ClickButton(AutomationElement root, string name, TimeSpan timeout)
+    {
+        var button = Find(root, name, ControlType.Button, timeout);
+        WaitEnabled(button, timeout);
+        Click(button);
+    }
+
+    // Focuses a text-capable control with a real click, clears it, and
+    // types real keystrokes. Never uses ValuePattern: typing is the test.
+    public static void TypeInto(AutomationElement root, string name, string text, TimeSpan timeout)
+    {
+        var field = Find(root, name, timeout);
+        Click(field);
+        Thread.Sleep(120);
+        NativeInput.SelectAll();
+        Thread.Sleep(80);
+        NativeInput.Key(NativeInput.VK_DELETE);
+        Thread.Sleep(80);
+        NativeInput.TypeText(text);
+        Thread.Sleep(120);
+    }
+
+    // Types into the currently focused control without clicking first.
+    public static void TypeRaw(string text)
+    {
+        NativeInput.TypeText(text);
+        Thread.Sleep(120);
+    }
+
+    public static void WaitEnabled(AutomationElement element, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            try
+            {
+                if (element.Current.IsEnabled)
+                    return;
+            }
+            catch (ElementNotAvailableException)
+            {
+                throw Fail("Control vanished while waiting for enabled state.", element);
+            }
+            Thread.Sleep(150);
+        }
+        throw Fail("Control never became enabled.", element);
+    }
+
+    // Opens a menu path with real clicks: File -> "Add password". Parent
+    // levels expand first so each leaf is clicked with the real mouse.
+    public static void MenuClick(AutomationElement window, params string[] path)
+    {
+        if (path.Length == 0)
+            throw new ArgumentException("Menu path is empty.", nameof(path));
+        AutomationElement scope = window;
+        for (int level = 0; level < path.Length; level++)
+        {
+            var item = Find(scope, path[level], ControlType.MenuItem, DefaultTimeout);
+            if (level < path.Length - 1)
+            {
+                if (item.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? pattern) &&
+                    pattern is ExpandCollapsePattern expand &&
+                    expand.Current.ExpandCollapseState != ExpandCollapseState.Expanded)
+                    expand.Expand();
+                else
+                    Click(item);
+                Thread.Sleep(250);
+                scope = item;
+            }
+            else
+            {
+                WaitEnabled(item, DefaultTimeout);
+                Click(item);
+            }
+        }
+        Thread.Sleep(300);
+    }
+
+    // Selects a drop-down list entry with real clicks.
+    public static void SelectComboItem(AutomationElement root, string comboName, string itemName, TimeSpan timeout)
+    {
+        var combo = Find(root, comboName, ControlType.ComboBox, timeout);
+        Click(combo);
+        Thread.Sleep(300);
+        var item = Find(combo, itemName, ControlType.ListItem, timeout);
+        Click(item);
+        Thread.Sleep(200);
+    }
+
+    public static void CheckBox(AutomationElement root, string name, bool check, TimeSpan timeout)
+    {
+        var box = Find(root, name, ControlType.CheckBox, timeout);
+        var toggle = (TogglePattern)box.GetCurrentPattern(TogglePattern.Pattern);
+        bool on = toggle.Current.ToggleState == ToggleState.On;
+        if (on != check)
+            Click(box);
+        Thread.Sleep(150);
+    }
+
+    // Reads a label's visible text. For non-secret labels only; callers
+    // must never pass secret fields here.
+    public static string ReadLabel(AutomationElement element)
+    {
+        return element.Current.Name;
+    }
+
+    public static InvalidOperationException Fail(string message, AutomationElement context)
+    {
+        var dump = new StringBuilder();
+        dump.Append(message);
+        dump.AppendLine(" Control tree (names only, no values):");
+        Dump(context, dump, 0);
+        return new InvalidOperationException(dump.ToString());
+    }
+
+    private static void Dump(AutomationElement element, StringBuilder dump, int depth)
+    {
+        if (depth > 6)
+            return;
+        try
+        {
+            string name = element.Current.Name ?? "";
+            if (name.Length > 80)
+                name = name[..80];
+            dump.Append(' ', depth * 2).Append(element.Current.ControlType.ProgrammaticName)
+                .Append(" '").Append(name).AppendLine("'");
+            var children = element.FindAll(TreeScope.Children, Condition.TrueCondition);
+            int count = 0;
+            foreach (AutomationElement child in children)
+            {
+                if (++count > 40)
+                    break;
+                Dump(child, dump, depth + 1);
+            }
+        }
+        catch (ElementNotAvailableException)
+        {
+            dump.Append(' ', depth * 2).AppendLine("<unavailable>");
+        }
+    }
+}
