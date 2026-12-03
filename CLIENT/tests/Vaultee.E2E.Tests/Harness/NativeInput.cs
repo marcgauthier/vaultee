@@ -159,6 +159,13 @@ internal static class NativeInput
         finally { KeyUp(VK_CONTROL); }
     }
 
+    public static void ShiftTab()
+    {
+        KeyDown(VK_SHIFT);
+        try { Key(VK_TAB); }
+        finally { KeyUp(VK_SHIFT); }
+    }
+
     private static INPUT MouseInput(int x, int y, uint flags)
     {
         int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);

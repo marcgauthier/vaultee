@@ -335,13 +335,7 @@ internal static class RecordTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
-        var reveal = UiQuery.FindSpinnerByLabel(settings, "Show password timeout (seconds)", Step);
-        UiQuery.Click(reveal);
-        Thread.Sleep(150);
-        NativeInput.SelectAll();
-        Thread.Sleep(80);
-        NativeInput.TypeText(seconds);
-        Thread.Sleep(120);
+        VaultFlows.TypeSettingValue(settings, 3, seconds);
         UiQuery.ClickButton(settings, "Save", Step);
         if (!UiQuery.WaitClosed(settings, Step))
             throw new InvalidOperationException("Settings did not close on Save.");

@@ -44,13 +44,7 @@ internal static class SessionTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
-        var idle = UiQuery.FindSpinnerByLabel(settings, "Lock after idle minutes", Step);
-        UiQuery.Click(idle);
-        Thread.Sleep(150);
-        NativeInput.SelectAll();
-        Thread.Sleep(80);
-        NativeInput.TypeText(minutes);
-        Thread.Sleep(120);
+        VaultFlows.TypeSettingValue(settings, 1, minutes);
         UiQuery.ClickButton(settings, "Save", Step);
         if (!UiQuery.WaitClosed(settings, Step))
             throw new InvalidOperationException("Settings did not close on Save.");

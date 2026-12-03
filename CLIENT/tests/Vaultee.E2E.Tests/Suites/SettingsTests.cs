@@ -36,25 +36,9 @@ internal static class SettingsTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        (string Label, string Value)[] rows =
-        [
-            ("PIN cache minutes", "0"),
-            ("Lock after idle minutes", "120"),
-            ("Password change limit (days)", "31"),
-            ("Show password timeout (seconds)", "16"),
-        ];
-        foreach (var (label, value) in rows)
-        {
-            var spinner = UiQuery.FindSpinnerByLabel(settings, label, UiQuery.DefaultTimeout);
-            UiQuery.Click(spinner);
-            Thread.Sleep(150);
-            NativeInput.SelectAll();
-            Thread.Sleep(80);
-            NativeInput.TypeText(value);
-            Thread.Sleep(120);
-            NativeInput.Key(NativeInput.VK_TAB);
-            Thread.Sleep(150);
-        }
+        string[] values = ["0", "120", "31", "16"];
+        for (int row = 0; row < values.Length; row++)
+            VaultFlows.TypeSettingValue(settings, row, values[row]);
         UiQuery.ClickButton(settings, "Save", UiQuery.DefaultTimeout);
         if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
             throw new InvalidOperationException("Settings did not close on Save.");
@@ -145,13 +129,7 @@ internal static class SettingsTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        var idle = UiQuery.FindSpinnerByLabel(settings, "Lock after idle minutes", UiQuery.DefaultTimeout);
-        UiQuery.Click(idle);
-        Thread.Sleep(150);
-        NativeInput.SelectAll();
-        Thread.Sleep(80);
-        NativeInput.TypeText("5");
-        Thread.Sleep(120);
+        VaultFlows.TypeSettingValue(settings, 1, "5");
         UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
         if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
             throw new InvalidOperationException("Settings did not close on Cancel.");

@@ -117,6 +117,33 @@ internal static class VaultFlows
         MainWindow();
     }
 
+    // Types into a settings NumericUpDown by row (0=cache, 1=idle,
+    // 2=max age, 3=reveal). Focuses Save programmatically, Shift+Tabs
+    // back to the row, and types for real. Avoids spinner coordinates,
+    // which UIA reports unreliably for these controls.
+    public static void TypeSettingValue(AutomationElement settings, int rowFromTop, string text)
+    {
+        var save = UiQuery.Find(settings, "Save", ControlType.Button, Step);
+        try
+        {
+            save.SetFocus();
+        }
+        catch (ElementNotAvailableException)
+        {
+            throw UiQuery.Fail("Save button vanished.", settings);
+        }
+        Thread.Sleep(150);
+        for (int i = 0; i < 6 - rowFromTop; i++)
+            NativeInput.ShiftTab();
+        Thread.Sleep(150);
+        NativeInput.SelectAll();
+        Thread.Sleep(80);
+        NativeInput.TypeText(text);
+        Thread.Sleep(120);
+        NativeInput.Key(NativeInput.VK_TAB);
+        Thread.Sleep(150);
+    }
+
     // Double-clicks the tray icon and waits for the login window (locked)
     // or the main window (unlocked) to come back.
     public static void RestoreFromTray()

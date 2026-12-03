@@ -47,57 +47,6 @@ internal static class UiQuery
         return found.Count != 0 ? found[0] : null;
     }
 
-    // Locates a NumericUpDown by nearness to its row label. The controls
-    // expose an unpredictable element count, so positional pairing beats
-    // indexing; values are read through the inner edit box.
-    public static AutomationElement FindSpinnerByLabel(AutomationElement root, string labelText, TimeSpan timeout)
-    {
-        var label = Find(root, labelText, ControlType.Text, timeout);
-        double labelY;
-        try
-        {
-            var rect = label.Current.BoundingRectangle;
-            labelY = rect.Y + rect.Height / 2;
-        }
-        catch (ElementNotAvailableException)
-        {
-            throw Fail($"Label '{labelText}' vanished.", root);
-        }
-        AutomationElement? best = null;
-        double bestGap = double.MaxValue;
-        foreach (var spinner in FindAll(root, ControlType.Spinner))
-        {
-            try
-            {
-                var rect = spinner.Current.BoundingRectangle;
-                if (rect == System.Windows.Rect.Empty)
-                    continue;
-                double gap = Math.Abs(rect.Y + rect.Height / 2 - labelY);
-                if (gap < bestGap)
-                {
-                    bestGap = gap;
-                    best = spinner;
-                }
-            }
-            catch (ElementNotAvailableException)
-            {
-            }
-        }
-        return best ?? throw Fail($"Spinner for '{labelText}' not found.", root);
-    }
-
-    public static string ReadSpinnerValue(AutomationElement spinner)
-    {
-        if (spinner.TryGetCurrentPattern(ValuePattern.Pattern, out object? direct) &&
-            direct is ValuePattern self)
-            return self.Current.Value.Split('.')[0];
-        var edit = spinner.FindFirst(TreeScope.Descendants,
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit))
-            ?? throw Fail("Spinner has no readable edit box.", spinner);
-        var value = (ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern);
-        return value.Current.Value.Split('.')[0];
-    }
-
     public static bool WaitClosed(AutomationElement window, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
