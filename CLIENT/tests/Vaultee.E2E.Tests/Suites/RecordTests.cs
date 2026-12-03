@@ -335,8 +335,8 @@ internal static class RecordTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
-        var spinners = UiQuery.FindAll(settings, ControlType.Spinner);
-        UiQuery.Click(spinners[3]);
+        var reveal = UiQuery.FindSpinnerByLabel(settings, "Show password timeout (seconds)", Step);
+        UiQuery.Click(reveal);
         Thread.Sleep(150);
         NativeInput.SelectAll();
         Thread.Sleep(80);

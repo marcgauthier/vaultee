@@ -47,6 +47,57 @@ internal static class UiQuery
         return found.Count != 0 ? found[0] : null;
     }
 
+    // Locates a NumericUpDown by nearness to its row label. The controls
+    // expose an unpredictable element count, so positional pairing beats
+    // indexing; values are read through the inner edit box.
+    public static AutomationElement FindSpinnerByLabel(AutomationElement root, string labelText, TimeSpan timeout)
+    {
+        var label = Find(root, labelText, ControlType.Text, timeout);
+        double labelY;
+        try
+        {
+            var rect = label.Current.BoundingRectangle;
+            labelY = rect.Y + rect.Height / 2;
+        }
+        catch (ElementNotAvailableException)
+        {
+            throw Fail($"Label '{labelText}' vanished.", root);
+        }
+        AutomationElement? best = null;
+        double bestGap = double.MaxValue;
+        foreach (var spinner in FindAll(root, ControlType.Spinner))
+        {
+            try
+            {
+                var rect = spinner.Current.BoundingRectangle;
+                if (rect == System.Windows.Rect.Empty)
+                    continue;
+                double gap = Math.Abs(rect.Y + rect.Height / 2 - labelY);
+                if (gap < bestGap)
+                {
+                    bestGap = gap;
+                    best = spinner;
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return best ?? throw Fail($"Spinner for '{labelText}' not found.", root);
+    }
+
+    public static string ReadSpinnerValue(AutomationElement spinner)
+    {
+        if (spinner.TryGetCurrentPattern(ValuePattern.Pattern, out object? direct) &&
+            direct is ValuePattern self)
+            return self.Current.Value.Split('.')[0];
+        var edit = spinner.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit))
+            ?? throw Fail("Spinner has no readable edit box.", spinner);
+        var value = (ValuePattern)edit.GetCurrentPattern(ValuePattern.Pattern);
+        return value.Current.Value.Split('.')[0];
+    }
+
     public static bool WaitClosed(AutomationElement window, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
@@ -166,6 +217,15 @@ internal static class UiQuery
 
     public static void WaitEnabled(AutomationElement element, TimeSpan timeout)
     {
+        string name;
+        try
+        {
+            name = element.Current.Name ?? "?";
+        }
+        catch (ElementNotAvailableException)
+        {
+            throw Fail("Control vanished while waiting for enabled state.", element);
+        }
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
@@ -180,11 +240,18 @@ internal static class UiQuery
             }
             Thread.Sleep(150);
         }
-        throw Fail("Control never became enabled.", element);
+        throw Fail($"Control '{name}' never became enabled.", element);
     }
 
-    // Opens a menu path with real clicks: File -> "Add password". Parent
-    // levels expand first so each leaf is clicked with the real mouse.
+    public static AutomationElement? TryFindByType(AutomationElement root, ControlType type)
+    {
+        return root.FindFirst(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, type));
+    }
+
+    // Opens a menu path with real clicks: File -> "Add password". Every
+    // level gets a genuine click so dropdowns really open and refresh
+    // their item states; pattern-based expanding leaves stale states.
     public static void MenuClick(AutomationElement window, params string[] path)
     {
         if (path.Length == 0)
@@ -195,13 +262,8 @@ internal static class UiQuery
             var item = Find(scope, path[level], ControlType.MenuItem, DefaultTimeout);
             if (level < path.Length - 1)
             {
-                if (item.TryGetCurrentPattern(ExpandCollapsePattern.Pattern, out object? pattern) &&
-                    pattern is ExpandCollapsePattern expand &&
-                    expand.Current.ExpandCollapseState != ExpandCollapseState.Expanded)
-                    expand.Expand();
-                else
-                    Click(item);
-                Thread.Sleep(250);
+                Click(item);
+                Thread.Sleep(400);
                 scope = item;
             }
             else

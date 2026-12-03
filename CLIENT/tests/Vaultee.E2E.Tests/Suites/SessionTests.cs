@@ -44,9 +44,8 @@ internal static class SessionTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", Step);
-        var spinners = UiQuery.FindAll(settings, ControlType.Spinner);
-        Assert.Equal(4, spinners.Count);
-        UiQuery.Click(spinners[1]);
+        var idle = UiQuery.FindSpinnerByLabel(settings, "Lock after idle minutes", Step);
+        UiQuery.Click(idle);
         Thread.Sleep(150);
         NativeInput.SelectAll();
         Thread.Sleep(80);

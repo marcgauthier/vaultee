@@ -8,9 +8,27 @@ internal static class VaultFlows
 {
     private static readonly TimeSpan Step = UiQuery.DefaultTimeout;
 
+    // The real main window: same-caption message boxes are skipped by
+    // requiring the menu bar, so stale dialogs can never hijack it.
     public static AutomationElement MainWindow()
     {
-        return AppDriver.WaitForWindow("Vaultee", Step);
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows("Vaultee"))
+            {
+                try
+                {
+                    if (UiQuery.TryFindByType(candidate, ControlType.MenuBar) is not null)
+                        return candidate;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(250);
+        }
+        throw UiQuery.Fail("Window 'Vaultee' did not appear.", UiQuery.Desktop);
     }
 
     public static void EnsureApp()

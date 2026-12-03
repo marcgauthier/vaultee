@@ -27,8 +27,8 @@ internal static class PolicyTests
             var main = VaultFlows.MainWindow();
             UiQuery.MenuClick(main, "File", "Recovery sheet…");
             var sheet = UiQuery.FindWindow("Vault recovery sheet", Step);
-            UiQuery.ClickButton(sheet, "Print…", Step);
-            VaultFlows.AnswerMessageExcluding("Vaultee", "OK", sheet);
+            var print = UiQuery.Find(sheet, "Print…", System.Windows.Automation.ControlType.Button, Step);
+            Assert.False(print.Current.IsEnabled, "Print must disable when policy forbids printing.");
             VaultFlows.CloseRecoverySheet(sheet);
         }
         finally

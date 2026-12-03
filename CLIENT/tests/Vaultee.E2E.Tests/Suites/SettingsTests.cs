@@ -36,14 +36,18 @@ internal static class SettingsTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        // Spinner order is creation order: cache, idle, max age, reveal.
-        var spinners = UiQuery.FindAll(settings, ControlType.Spinner);
-        Assert.Equal(4, spinners.Count);
-        // Focus the first spinner, then Tab through in order.
-        UiQuery.Click(spinners[0]);
-        Thread.Sleep(150);
-        foreach (string value in new[] { "0", "120", "31", "16" })
+        (string Label, string Value)[] rows =
+        [
+            ("PIN cache minutes", "0"),
+            ("Lock after idle minutes", "120"),
+            ("Password change limit (days)", "31"),
+            ("Show password timeout (seconds)", "16"),
+        ];
+        foreach (var (label, value) in rows)
         {
+            var spinner = UiQuery.FindSpinnerByLabel(settings, label, UiQuery.DefaultTimeout);
+            UiQuery.Click(spinner);
+            Thread.Sleep(150);
             NativeInput.SelectAll();
             Thread.Sleep(80);
             NativeInput.TypeText(value);
@@ -57,13 +61,10 @@ internal static class SettingsTests
 
         UiQuery.MenuClick(main, "File", "Settings…");
         var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        var again = UiQuery.FindAll(reopened, ControlType.Spinner);
-        string[] expected = ["0", "120", "31", "16"];
-        Assert.Equal(4, again.Count);
-        for (int i = 0; i < 4; i++)
+        foreach (var (label, expected) in rows)
         {
-            var value = (ValuePattern)again[i].GetCurrentPattern(ValuePattern.Pattern);
-            Assert.Equal(expected[i], value.Current.Value.Split('.')[0]);
+            var spinner = UiQuery.FindSpinnerByLabel(reopened, label, UiQuery.DefaultTimeout);
+            Assert.Equal(expected, UiQuery.ReadSpinnerValue(spinner));
         }
         UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
         if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
@@ -138,8 +139,8 @@ internal static class SettingsTests
         var main = VaultFlows.MainWindow();
         UiQuery.MenuClick(main, "File", "Settings…");
         var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        var spinners = UiQuery.FindAll(settings, System.Windows.Automation.ControlType.Spinner);
-        UiQuery.Click(spinners[1]);
+        var idle = UiQuery.FindSpinnerByLabel(settings, "Lock after idle minutes", UiQuery.DefaultTimeout);
+        UiQuery.Click(idle);
         Thread.Sleep(150);
         NativeInput.SelectAll();
         Thread.Sleep(80);
@@ -151,9 +152,8 @@ internal static class SettingsTests
 
         UiQuery.MenuClick(main, "File", "Settings…");
         var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        var again = UiQuery.FindAll(reopened, System.Windows.Automation.ControlType.Spinner);
-        var value = (System.Windows.Automation.ValuePattern)again[1].GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
-        Assert.Equal("120", value.Current.Value.Split('.')[0]);
+        var kept = UiQuery.FindSpinnerByLabel(reopened, "Lock after idle minutes", UiQuery.DefaultTimeout);
+        Assert.Equal("120", UiQuery.ReadSpinnerValue(kept));
         UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
         if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
             throw new InvalidOperationException("Settings did not close on Cancel.");
