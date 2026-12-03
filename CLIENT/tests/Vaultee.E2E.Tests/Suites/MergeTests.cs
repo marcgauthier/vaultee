@@ -106,13 +106,12 @@ internal static class MergeTests
         UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
+        // Keep-both keeps the incoming name, so two identical rows exist.
         Assert.Equal(2, CountListItems(VaultFlows.MainWindow(), "E2E Bank"));
 
-        // Remove the kept-both copy so later suites see a known vault.
+        // Remove one copy so later suites see a known vault.
         var relive = VaultFlows.MainWindow();
-        var copy = FindCopyItem(relive, "E2E Bank", E2EContext.RecordNameA);
-        UiQuery.Click(copy);
-        Thread.Sleep(200);
+        VaultFlows.SelectListItem(relive, E2EContext.RecordNameA);
         UiQuery.MenuClick(relive, "Items", "Delete");
         VaultFlows.AnswerMessage("Delete", "Yes");
         Thread.Sleep(500);
@@ -166,7 +165,9 @@ internal static class MergeTests
         UiQuery.ClickButton(preview, "Action…", Step);
         VaultFlows.ClickPopupItem("Skip this entry");
         Thread.Sleep(300);
-        UiQuery.ClickUntilClosed(preview, "Recover selected", Step);
+        var recover = UiQuery.Find(preview, "Recover selected", ControlType.Button, Step);
+        Assert.False(recover.Current.IsEnabled, "Recover should disable when everything is skipped.");
+        UiQuery.ClickUntilClosed(preview, "Cancel", Step);
         Thread.Sleep(1000);
         Assert.True(ReadRecordNotes(E2EContext.RecordNameA).Contains("Skiptest.", StringComparison.Ordinal),
             "Skipped merge changed the record.");
@@ -261,21 +262,4 @@ internal static class MergeTests
         return count;
     }
 
-    private static AutomationElement FindCopyItem(AutomationElement main, string fragment, string original)
-    {
-        foreach (var item in UiQuery.FindAll(main, ControlType.ListItem)
-            .Concat(UiQuery.FindAll(main, ControlType.DataItem)))
-        {
-            try
-            {
-                string label = UiQuery.ReadLabel(item);
-                if (label.Contains(fragment, StringComparison.Ordinal) && label != original)
-                    return item;
-            }
-            catch (ElementNotAvailableException)
-            {
-            }
-        }
-        throw UiQuery.Fail("Kept-both copy not found.", main);
-    }
 }

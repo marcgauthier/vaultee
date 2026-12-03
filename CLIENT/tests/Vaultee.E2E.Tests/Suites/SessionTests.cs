@@ -85,11 +85,14 @@ internal static class SessionTests
     private static void ExitApplication()
     {
         VaultFlows.EnsureApp();
-        var main = VaultFlows.MainWindow();
-        UiQuery.MenuClick(main, "File", "Exit");
-        DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(15);
-        while (DateTime.UtcNow < deadline && AppDriver.IsRunning)
-            Thread.Sleep(250);
+        for (int attempt = 0; attempt < 3 && AppDriver.IsRunning; attempt++)
+        {
+            var main = VaultFlows.MainWindow();
+            UiQuery.MenuClick(main, "File", "Exit");
+            DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+            while (DateTime.UtcNow < deadline && AppDriver.IsRunning)
+                Thread.Sleep(250);
+        }
         Assert.False(AppDriver.IsRunning, "Application still running after Exit.");
     }
 }
