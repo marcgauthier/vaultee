@@ -375,7 +375,9 @@ public sealed class MainForm : Form
             menuDelete.Enabled = hasAnySelection;
             menuMoveGroup.Enabled = hasAnySelection;
             menuRemoveFromGroup.Enabled = hasAnySelection && groupScope.Scope == GroupScope.Tag;
-            menuChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
+            // With PIN caching disabled nothing can stay unlocked, so the
+            // menu stays available and the action collects the current PIN.
+            menuChangePin.Enabled = hasSelection && (controller.Settings.EffectivePinCacheMinutes() == 0 || controller.IsRecordUnlocked(Selected()));
         };
         items.DropDownOpening += (_, _) => updateItemMenuState();
         updateItemMenuState();
@@ -425,7 +427,8 @@ public sealed class MainForm : Form
             ctxDelete.Enabled = hasAnySelection;
             ctxMoveGroup.Enabled = hasAnySelection;
             ctxRemoveFromGroup.Enabled = hasAnySelection && groupScope.Scope == GroupScope.Tag;
-            ctxChangePin.Enabled = hasSelection && controller.IsRecordUnlocked(Selected());
+            // Same cache-disabled exception as the main menu above.
+            ctxChangePin.Enabled = hasSelection && (controller.Settings.EffectivePinCacheMinutes() == 0 || controller.IsRecordUnlocked(Selected()));
         };
         list.MouseDown += (_, e) =>
         {
