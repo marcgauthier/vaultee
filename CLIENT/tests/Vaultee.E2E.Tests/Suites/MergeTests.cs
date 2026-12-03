@@ -243,16 +243,26 @@ internal static class MergeTests
 
     private static AutomationElement FindPreviewRow(AutomationElement preview, string name)
     {
-        foreach (var row in UiQuery.FindAll(preview, ControlType.ListItem))
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
         {
-            try
+            foreach (var row in UiQuery.FindAll(preview, ControlType.ListItem))
             {
-                if (UiQuery.ReadLabel(row).Contains(name, StringComparison.Ordinal))
-                    return row;
+                try
+                {
+                    if (UiQuery.ReadLabel(row).Contains(name, StringComparison.Ordinal))
+                        return row;
+                    foreach (var cell in UiQuery.FindAll(row, ControlType.Text))
+                    {
+                        if (UiQuery.ReadLabel(cell).Contains(name, StringComparison.Ordinal))
+                            return row;
+                    }
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
             }
-            catch (ElementNotAvailableException)
-            {
-            }
+            Thread.Sleep(300);
         }
         throw UiQuery.Fail($"Preview row '{name}' not found.", preview);
     }

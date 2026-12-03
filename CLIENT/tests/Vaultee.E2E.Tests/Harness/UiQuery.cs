@@ -146,7 +146,23 @@ internal static class UiQuery
     {
         var button = Find(root, name, ControlType.Button, timeout);
         WaitEnabled(button, timeout);
+        AssertFocus(button);
         Click(button);
+    }
+
+    // Brings the control's window forward before clicking: a click on an
+    // inactive window only activates it. Best effort; the real click
+    // follows regardless.
+    public static void AssertFocus(AutomationElement element)
+    {
+        try
+        {
+            element.SetFocus();
+        }
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException)
+        {
+        }
+        Thread.Sleep(120);
     }
 
     // Focuses a text-capable control with a real click, clears it, and
@@ -154,6 +170,7 @@ internal static class UiQuery
     public static void TypeInto(AutomationElement root, string name, string text, TimeSpan timeout)
     {
         var field = Find(root, name, timeout);
+        AssertFocus(field);
         Click(field);
         Thread.Sleep(120);
         NativeInput.SelectAll();

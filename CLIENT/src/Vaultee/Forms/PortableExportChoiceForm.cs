@@ -59,6 +59,8 @@ public sealed class PortableExportChoiceForm : Form
         var bottom = FormAppearance.Actions();
         var btnCancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Width = 90 };
         var btnOk = new Button { Text = "OK", Width = 90 };
+        AcceptButton = btnOk;
+        CancelButton = btnCancel;
         btnOk.Click += (_, _) =>
         {
             Choice = code.Checked ? ExportSecretKind.GeneratedCode : ExportSecretKind.UserPassword;

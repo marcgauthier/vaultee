@@ -27,7 +27,8 @@ internal static class RestoreTests
         VaultFlows.NativeFileDialog("Save As", archive, save: true);
         Thread.Sleep(1500);
         Assert.True(File.Exists(archive), "Restore snapshot was not written.");
-        string cer = ExportTpmSignerCer();
+        IReadOnlyList<string> cers = ExportTpmSignerCers();
+        Assert.True(cers.Count != 0, "No TPM platform certificate found.");
 
         AppDriver.Stop();
         Directory.Delete(ProfileGuard.VaultDirectory, recursive: true);
@@ -44,7 +45,22 @@ internal static class RestoreTests
         VaultFlows.NativeFileDialog("Open", archive, save: false);
         VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
         VaultFlows.AnswerMessage("Choose archive signing certificate", "No");
-        VaultFlows.NativeFileDialog("Select the independently trusted source signing certificate", cer, save: false);
+        // Try platform certificates newest-first until the archive
+        // accepts one as its signer; dismiss rejections and continue.
+        bool accepted = false;
+        foreach (string cer in cers)
+        {
+            VaultFlows.NativeFileDialog("Select the independently trusted source signing certificate", cer, save: false);
+            Thread.Sleep(1500);
+            if (UiQuery.TryFindWindow("Vault master required") is not null)
+            {
+                accepted = true;
+                break;
+            }
+            NativeInput.Key(NativeInput.VK_ESCAPE);
+            Thread.Sleep(800);
+        }
+        Assert.True(accepted, "No TPM certificate was accepted as the archive signer.");
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
         UiQuery.ClickButton(phrase, "OK", Step);
@@ -60,44 +76,39 @@ internal static class RestoreTests
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after restore.");
     }
 
-    // Exports the newest Platform-Crypto-Provider certificate with a
-    // private key as the independently trusted source signer.
-    private static string ExportTpmSignerCer()
+    // Exports Platform-Crypto-Provider certificates with private keys,
+    // newest first, as independently-trusted-signer candidates.
+    private static IReadOnlyList<string> ExportTpmSignerCers()
     {
-        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
-        store.Open(OpenFlags.ReadOnly);
-        X509Certificate2? newest = null;
-        foreach (var cert in store.Certificates)
+        var found = new List<(DateTime NotBefore, byte[] Raw)>();
+        using (var store = new X509Store(StoreName.My, StoreLocation.CurrentUser))
         {
-            try
+            store.Open(OpenFlags.ReadOnly);
+            foreach (var cert in store.Certificates)
             {
-                if (!cert.HasPrivateKey)
-                    continue;
-                using var key = cert.GetRSAPrivateKey() as System.Security.Cryptography.RSACng;
-                if (key?.Key.Provider?.Provider != "Microsoft Platform Crypto Provider")
-                    continue;
-                if (newest is null || cert.NotBefore > newest.NotBefore)
+                try
                 {
-                    newest?.Dispose();
-                    newest = new X509Certificate2(cert);
+                    if (!cert.HasPrivateKey)
+                        continue;
+                    using var key = cert.GetRSAPrivateKey() as System.Security.Cryptography.RSACng;
+                    if (key?.Key.Provider?.Provider != "Microsoft Platform Crypto Provider")
+                        continue;
+                    found.Add((cert.NotBefore, cert.RawData));
+                }
+                finally
+                {
+                    cert.Dispose();
                 }
             }
-            finally
-            {
-                cert.Dispose();
-            }
         }
-        if (newest is null)
-            throw new InvalidOperationException("No TPM platform certificate found in the user store.");
-        try
+        var paths = new List<string>();
+        int index = 0;
+        foreach (var (_, raw) in found.OrderByDescending(c => c.NotBefore).Take(8))
         {
-            string cer = Path.Combine(E2EContext.TempRoot, "e2e-signer.cer");
-            File.WriteAllBytes(cer, newest.RawData);
-            return cer;
+            string cer = Path.Combine(E2EContext.TempRoot, $"e2e-signer-{index++}.cer");
+            File.WriteAllBytes(cer, raw);
+            paths.Add(cer);
         }
-        finally
-        {
-            newest.Dispose();
-        }
+        return paths;
     }
 }
