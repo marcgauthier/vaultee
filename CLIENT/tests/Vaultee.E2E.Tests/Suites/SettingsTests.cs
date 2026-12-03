@@ -14,6 +14,9 @@ internal static class SettingsTests
         TestRunner.Add("e2e/settings-open-save-roundtrip", OpenSaveRoundtrip);
         TestRunner.Add("e2e/settings-preferences-persist", PreferencesPersist);
         TestRunner.Add("e2e/settings-launch-toggle-roundtrip", LaunchToggleRoundtrip);
+        TestRunner.Add("e2e/settings-certs-disabled-for-hardware", CertsDisabledForHardware);
+        TestRunner.Add("e2e/settings-pq-fingerprint-shown", PqFingerprintShown);
+        TestRunner.Add("e2e/settings-cancel-discards", CancelDiscards);
     }
 
     private static void OpenSaveRoundtrip()
@@ -98,5 +101,61 @@ internal static class SettingsTests
     {
         using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
         return key?.GetValue("Vaultee") as string;
+    }
+
+    private static void CertsDisabledForHardware()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Settings…");
+        var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
+        var combos = UiQuery.FindAll(settings, System.Windows.Automation.ControlType.ComboBox);
+        Assert.True(combos.Count >= 3, "Expected encryption/signing/recovery combos.");
+        for (int i = 0; i < 3; i++)
+            Assert.False(combos[i].Current.IsEnabled, "Hardware-enrolled vault must lock its certificate picks.");
+        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
+        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
+            throw new InvalidOperationException("Settings did not close on Cancel.");
+    }
+
+    private static void PqFingerprintShown()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Settings…");
+        var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
+        var box = UiQuery.Find(settings, "Post-quantum key fingerprint", UiQuery.DefaultTimeout);
+        var value = (System.Windows.Automation.ValuePattern)box.GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
+        Assert.True(value.Current.Value.Length > 0, "PQ fingerprint field is empty.");
+        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
+        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
+            throw new InvalidOperationException("Settings did not close on Cancel.");
+    }
+
+    private static void CancelDiscards()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Settings…");
+        var settings = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
+        var spinners = UiQuery.FindAll(settings, System.Windows.Automation.ControlType.Spinner);
+        UiQuery.Click(spinners[1]);
+        Thread.Sleep(150);
+        NativeInput.SelectAll();
+        Thread.Sleep(80);
+        NativeInput.TypeText("5");
+        Thread.Sleep(120);
+        UiQuery.ClickButton(settings, "Cancel", UiQuery.DefaultTimeout);
+        if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
+            throw new InvalidOperationException("Settings did not close on Cancel.");
+
+        UiQuery.MenuClick(main, "File", "Settings…");
+        var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
+        var again = UiQuery.FindAll(reopened, System.Windows.Automation.ControlType.Spinner);
+        var value = (System.Windows.Automation.ValuePattern)again[1].GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
+        Assert.Equal("120", value.Current.Value.Split('.')[0]);
+        UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
+        if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
+            throw new InvalidOperationException("Settings did not close on Cancel.");
     }
 }

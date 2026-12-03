@@ -15,6 +15,9 @@ internal static class SearchGroupTests
         TestRunner.Add("e2e/group-select-filters", GroupSelectFilters);
         TestRunner.Add("e2e/group-new-rename-delete", GroupNewRenameDelete);
         TestRunner.Add("e2e/group-move-and-remove", GroupMoveAndRemove);
+        TestRunner.Add("e2e/search-no-match", SearchNoMatch);
+        TestRunner.Add("e2e/group-ungrouped-shows-untagged", UngroupedShowsUntagged);
+        TestRunner.Add("e2e/group-rename-invalid", RenameInvalid);
     }
 
     private static void SearchFiltersList()
@@ -120,6 +123,61 @@ internal static class SearchGroupTests
         var unscoped = VaultFlows.MainWindow();
         var ungroups = UiQuery.Find(unscoped, "Groups", ControlType.Tree, Step);
         UiQuery.Click(FindTreeNode(ungroups, "All Items ("));
+        Thread.Sleep(400);
+    }
+
+    private static void SearchNoMatch()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.TypeInto(main, "Search vault", "zzz-no-such-record", Step);
+        Thread.Sleep(600);
+        var live = VaultFlows.MainWindow();
+        Assert.False(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "No-match search kept record A.");
+        Assert.False(VaultFlows.HasListItem(live, E2EContext.NoteListName), "No-match search kept the note.");
+        UiQuery.TypeInto(live, "Search vault", "", Step);
+        Thread.Sleep(600);
+        Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
+            "Cleared search hid record A.");
+    }
+
+    private static void UngroupedShowsUntagged()
+    {
+        // Record A lost its tags in the move/remove test; the note is
+        // still tagged, so Ungrouped shows exactly record A.
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        var groups = UiQuery.Find(main, "Groups", ControlType.Tree, Step);
+        UiQuery.Click(FindTreeNode(groups, "Ungrouped ("));
+        Thread.Sleep(600);
+        var live = VaultFlows.MainWindow();
+        Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Ungrouped hid untagged record A.");
+        Assert.False(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Ungrouped showed the tagged note.");
+        var groupsAgain = UiQuery.Find(live, "Groups", ControlType.Tree, Step);
+        UiQuery.Click(FindTreeNode(groupsAgain, "All Items ("));
+        Thread.Sleep(400);
+    }
+
+    private static void RenameInvalid()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        var groups = UiQuery.Find(main, "Groups", ControlType.Tree, Step);
+        var node = FindTreeNode(groups, "e2e (");
+        UiQuery.Click(node);
+        Thread.Sleep(400);
+        VaultFlows.ContextMenuClick(node, "Rename…");
+        var dialog = UiQuery.FindWindow("Rename group", Step);
+        UiQuery.TypeInto(dialog, "Group name", "bad,name", Step);
+        UiQuery.ClickButton(dialog, "OK", Step);
+        VaultFlows.AnswerMessageExcluding("Rename group", "OK", dialog);
+        UiQuery.ClickButton(dialog, "Cancel", Step);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException("Rename group did not close on Cancel.");
+        Thread.Sleep(400);
+        var live = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
+        Assert.True(HasTreeNode(live, "e2e ("), "Failed rename lost the e2e group.");
+        UiQuery.Click(FindTreeNode(live, "All Items ("));
         Thread.Sleep(400);
     }
 

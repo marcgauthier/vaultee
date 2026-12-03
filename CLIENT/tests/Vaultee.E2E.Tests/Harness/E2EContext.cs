@@ -32,6 +32,8 @@ internal static class E2EContext
     public const string CsvBatchPin = "603142";
     public const string CsvName1 = "E2E CsvShop";
     public const string CsvName2 = "E2E CsvForum";
+    public const string LockoutName = "E2E Lockout";
+    public const string LockoutPin = "714026";
 
     // Captured from the recovery sheet during enrollment.
     public static string RecoveryPhrase = "";

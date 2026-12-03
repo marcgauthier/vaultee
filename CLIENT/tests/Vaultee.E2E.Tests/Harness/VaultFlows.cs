@@ -165,6 +165,33 @@ internal static class VaultFlows
         throw new InvalidOperationException($"Message '{title}' did not appear.");
     }
 
+    // Reads a message box's text without dismissing it. Skips one
+    // same-caption handle (the main window for "Vaultee" boxes).
+    public static string ReadMessageText(string title, AutomationElement exclude)
+    {
+        IntPtr skip = exclude.Current.NativeWindowHandle;
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            foreach (AutomationElement candidate in UiQuery.Desktop.FindAll(
+                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, title)))
+            {
+                try
+                {
+                    if (candidate.Current.NativeWindowHandle == skip)
+                        continue;
+                    foreach (var label in UiQuery.FindAll(candidate, ControlType.Text))
+                        return UiQuery.ReadLabel(label);
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(250);
+        }
+        throw new InvalidOperationException($"Message '{title}' did not appear.");
+    }
+
     // Clicks a button on a message box, then waits for it to close.
     public static void AnswerMessage(string title, string button)
     {

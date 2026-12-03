@@ -14,6 +14,7 @@ internal static class GeneratorTests
         TestRunner.Add("e2e/generate-file-use", FileGenerateUse);
         TestRunner.Add("e2e/generate-file-copy", FileGenerateCopy);
         TestRunner.Add("e2e/generate-toggle-classes", ToggleClasses);
+        TestRunner.Add("e2e/generate-custom-length", CustomLength);
         TestRunner.Add("e2e/generate-in-record-fills", InRecordFills);
     }
 
@@ -59,6 +60,30 @@ internal static class GeneratorTests
         var result = UiQuery.Find(dialog, "Generated password", Step);
         var value = (ValuePattern)result.GetCurrentPattern(ValuePattern.Pattern);
         Assert.Equal(24, value.Current.Value.Length);
+        UiQuery.ClickButton(dialog, "Cancel", Step);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException("Generate password did not close on Cancel.");
+    }
+
+    private static void CustomLength()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Generate password…");
+        var dialog = UiQuery.FindWindow("Generate password", Step);
+        var spinner = UiQuery.FindAll(dialog, System.Windows.Automation.ControlType.Spinner).FirstOrDefault()
+            ?? throw new InvalidOperationException("Generate dialog has no length spinner.");
+        UiQuery.Click(spinner);
+        Thread.Sleep(150);
+        NativeInput.SelectAll();
+        Thread.Sleep(80);
+        NativeInput.TypeText("32");
+        Thread.Sleep(120);
+        UiQuery.ClickButton(dialog, "Generate", Step);
+        Thread.Sleep(300);
+        var result = UiQuery.Find(dialog, "Generated password", Step);
+        var value = (ValuePattern)result.GetCurrentPattern(ValuePattern.Pattern);
+        Assert.Equal(32, value.Current.Value.Length);
         UiQuery.ClickButton(dialog, "Cancel", Step);
         if (!UiQuery.WaitClosed(dialog, Step))
             throw new InvalidOperationException("Generate password did not close on Cancel.");

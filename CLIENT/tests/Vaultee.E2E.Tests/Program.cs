@@ -25,6 +25,12 @@ internal static class Program
         {
             AppDriver.AssertNoOtherInstance();
             _ = AppDriver.AppDll;
+            using (var policy = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Policies\Vaultee"))
+            {
+                if (policy is not null && (policy.ValueCount != 0 || policy.SubKeyCount != 0))
+                    throw new InvalidOperationException(
+                        "HKCU\\Software\\Policies\\Vaultee is set. Remove it (or leftovers from a crashed run) first.");
+            }
         }
         catch (Exception ex)
         {
@@ -53,12 +59,15 @@ internal static class Program
         try
         {
             // Registration order is execution order: enrollment first, then
-            // records, settings, reports, transfer roundtrips, and session
-            // lifecycle last. Rotate-phrase runs after every flow that
-            // consumes the original phrase.
+            // records, settings, reports, transfer roundtrips, session
+            // lifecycle, and finally first-run restore plus revocation
+            // (both reshape the vault, so nothing runs after them).
+            // Rotate-phrase runs after every flow that consumes the
+            // original phrase.
             EnrollmentTests.Register();
             UnlockTests.Register();
             SettingsTests.Register();
+            PolicyTests.Register();
             RecordTests.Register();
             SearchGroupTests.Register();
             ClipboardTests.Register();
@@ -72,6 +81,8 @@ internal static class Program
             RotateTests.Register();
             SessionTests.Register();
             InstallTests.Register();
+            RestoreTests.Register();
+            RevocationTests.Register();
             return TestRunner.RunAsync().GetAwaiter().GetResult();
         }
         finally

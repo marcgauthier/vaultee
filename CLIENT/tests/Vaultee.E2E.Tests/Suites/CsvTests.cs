@@ -13,6 +13,9 @@ internal static class CsvTests
         TestRunner.Add("e2e/csv-import-full", ImportFull);
         TestRunner.Add("e2e/csv-reimport-duplicates-unchecked", ReimportDuplicates);
         TestRunner.Add("e2e/csv-mapping-requires-name", MappingRequiresName);
+        TestRunner.Add("e2e/csv-preview-cancel", PreviewCancel);
+        TestRunner.Add("e2e/csv-skipped-rows-listed", SkippedRowsListed);
+        TestRunner.Add("e2e/csv-duplicate-selected-imports", DuplicateSelectedImports);
     }
 
     private static void ImportFull()
@@ -75,5 +78,101 @@ internal static class CsvTests
         UiQuery.ClickButton(mapping, "Cancel", Step);
         if (!UiQuery.WaitClosed(mapping, Step))
             throw new InvalidOperationException("CSV mapping did not close on Cancel.");
+    }
+
+    private static void PreviewCancel()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        string file = Path.Combine(E2EContext.TempRoot, "e2e-cancel.csv");
+        File.WriteAllText(file, "name,password\nE2E CancelledCsv,E2e-Csv-9!xQ\n");
+        UiQuery.MenuClick(main, "File", "Import from CSV…");
+        VaultFlows.NativeFileDialog("Open", file, save: false);
+        var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
+        UiQuery.ClickButton(mapping, "Continue", Step);
+        if (!UiQuery.WaitClosed(mapping, Step))
+            throw new InvalidOperationException("CSV mapping did not close.");
+        var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
+        UiQuery.ClickButton(preview, "Cancel", Step);
+        if (!UiQuery.WaitClosed(preview, Step))
+            throw new InvalidOperationException("CSV preview did not close on Cancel.");
+        Thread.Sleep(500);
+        Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), "E2E CancelledCsv"),
+            "Cancelled CSV preview imported entries.");
+    }
+
+    private static void SkippedRowsListed()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        string file = Path.Combine(E2EContext.TempRoot, "e2e-skipped.csv");
+        File.WriteAllText(file, "name,password\nE2E CsvOk,E2e-Csv-8!xQ\n,E2e-Csv-noname!xQ\n");
+        UiQuery.MenuClick(main, "File", "Import from CSV…");
+        VaultFlows.NativeFileDialog("Open", file, save: false);
+        var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
+        UiQuery.ClickButton(mapping, "Continue", Step);
+        if (!UiQuery.WaitClosed(mapping, Step))
+            throw new InvalidOperationException("CSV mapping did not close.");
+        var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
+        var skipped = UiQuery.Find(preview, "Skipped rows", Step);
+        var value = (System.Windows.Automation.ValuePattern)skipped.GetCurrentPattern(System.Windows.Automation.ValuePattern.Pattern);
+        Assert.True(value.Current.Value.Contains("Line 3", StringComparison.Ordinal),
+            "Nameless CSV row was not reported skipped.");
+        UiQuery.ClickButton(preview, "Cancel", Step);
+        if (!UiQuery.WaitClosed(preview, Step))
+            throw new InvalidOperationException("CSV preview did not close on Cancel.");
+        Thread.Sleep(500);
+        Assert.False(VaultFlows.HasListItem(VaultFlows.MainWindow(), "E2E CsvOk"),
+            "Cancelled CSV preview imported entries.");
+    }
+
+    private static void DuplicateSelectedImports()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Import from CSV…");
+        VaultFlows.NativeFileDialog("Open", E2EContext.CsvFile, save: false);
+        var mapping = UiQuery.FindWindow("Import from CSV — map columns", Step);
+        UiQuery.ClickButton(mapping, "Continue", Step);
+        if (!UiQuery.WaitClosed(mapping, Step))
+            throw new InvalidOperationException("CSV mapping did not close.");
+        var preview = UiQuery.FindWindow("Import from CSV — review entries", Step);
+        var rows = UiQuery.FindAll(preview, System.Windows.Automation.ControlType.ListItem);
+        Assert.True(rows.Count >= 2, "Duplicate preview should list both rows.");
+        foreach (var row in rows)
+        {
+            var toggle = (System.Windows.Automation.TogglePattern)row.GetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern);
+            if (toggle.Current.ToggleState != System.Windows.Automation.ToggleState.On)
+                UiQuery.Click(row);
+            Thread.Sleep(200);
+        }
+        UiQuery.ClickButton(preview, "Import selected", Step);
+        if (!UiQuery.WaitClosed(preview, Step))
+            throw new InvalidOperationException("CSV preview did not close.");
+        VaultFlows.AnswerMessage("Import from CSV", "OK");
+        var pin = UiQuery.FindWindow("Set record pin", Step);
+        VaultFlows.TypeCreatePin(pin, E2EContext.CsvBatchPin);
+        Thread.Sleep(1000);
+        var live = VaultFlows.MainWindow();
+        Assert.Equal(2, CountListItems(live, E2EContext.CsvName1));
+        Assert.Equal(2, CountListItems(live, E2EContext.CsvName2));
+    }
+
+    private static int CountListItems(System.Windows.Automation.AutomationElement main, string fragment)
+    {
+        int count = 0;
+        foreach (var item in UiQuery.FindAll(main, System.Windows.Automation.ControlType.ListItem)
+            .Concat(UiQuery.FindAll(main, System.Windows.Automation.ControlType.DataItem)))
+        {
+            try
+            {
+                if (UiQuery.ReadLabel(item).Contains(fragment, StringComparison.Ordinal))
+                    count++;
+            }
+            catch (System.Windows.Automation.ElementNotAvailableException)
+            {
+            }
+        }
+        return count;
     }
 }

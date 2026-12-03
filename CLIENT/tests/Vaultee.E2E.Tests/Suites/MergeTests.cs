@@ -16,6 +16,8 @@ internal static class MergeTests
         TestRunner.Add("e2e/merge-recover-deleted", RecoverDeleted);
         TestRunner.Add("e2e/merge-conflict-keep-both", ConflictKeepBoth);
         TestRunner.Add("e2e/merge-preview-cancel", PreviewCancel);
+        TestRunner.Add("e2e/merge-skip-keeps-vault", SkipKeepsVault);
+        TestRunner.Add("e2e/merge-take-incoming-reverts", TakeIncomingReverts);
     }
 
     private static void ExportSnapshot()
@@ -144,6 +146,89 @@ internal static class MergeTests
         if (!UiQuery.WaitClosed(preview, Step))
             throw new InvalidOperationException("Merge preview did not close on Cancel.");
         Thread.Sleep(500);
+    }
+
+    private static void SkipKeepsVault()
+    {
+        VaultFlows.EnsureApp();
+        ExportSnapshot();
+        var main = VaultFlows.MainWindow();
+        VaultFlows.SelectListItem(main, E2EContext.RecordNameA);
+        UiQuery.MenuClick(main, "Items", "Edit");
+        var open = UiQuery.FindWindow("Record PIN required", Step);
+        VaultFlows.TypeAccessPin(open, E2EContext.RecordPins[E2EContext.RecordNameA]);
+        var dialog = UiQuery.FindWindow("Replace password", Step);
+        var notes = UiQuery.Find(dialog, "Notes", Step);
+        UiQuery.Click(notes);
+        Thread.Sleep(120);
+        NativeInput.Key(NativeInput.VK_END);
+        UiQuery.TypeRaw(" Skiptest.");
+        UiQuery.ClickButton(dialog, "OK", Step);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException("Replace password did not close.");
+
+        var live = VaultFlows.MainWindow();
+        UiQuery.MenuClick(live, "File", "Recover selected entries…");
+        VaultFlows.NativeFileDialog("Open", MergeFile, save: false);
+        VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
+        VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
+        var phrase = UiQuery.FindWindow("Vault master required", Step);
+        UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
+        UiQuery.ClickButton(phrase, "OK", Step);
+        if (!UiQuery.WaitClosed(phrase, Step))
+            throw new InvalidOperationException("Phrase entry did not close.");
+        var preview = UiQuery.FindWindow("Recover selected entries", Step);
+        UiQuery.Click(FindPreviewRow(preview, E2EContext.RecordNameA));
+        Thread.Sleep(300);
+        UiQuery.ClickButton(preview, "Action…", Step);
+        VaultFlows.ClickPopupItem("Skip this entry");
+        Thread.Sleep(300);
+        UiQuery.ClickButton(preview, "Recover selected", Step);
+        if (!UiQuery.WaitClosed(preview, Step))
+            throw new InvalidOperationException("Merge preview did not close.");
+        Thread.Sleep(1000);
+        Assert.True(ReadRecordNotes(E2EContext.RecordNameA).Contains("Skiptest.", StringComparison.Ordinal),
+            "Skipped merge changed the record.");
+    }
+
+    private static void TakeIncomingReverts()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Recover selected entries…");
+        VaultFlows.NativeFileDialog("Open", MergeFile, save: false);
+        VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
+        VaultFlows.AnswerMessage("Choose archive signing certificate", "Yes");
+        var phrase = UiQuery.FindWindow("Vault master required", Step);
+        UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
+        UiQuery.ClickButton(phrase, "OK", Step);
+        if (!UiQuery.WaitClosed(phrase, Step))
+            throw new InvalidOperationException("Phrase entry did not close.");
+        var preview = UiQuery.FindWindow("Recover selected entries", Step);
+        UiQuery.ClickButton(preview, "Recover selected", Step);
+        if (!UiQuery.WaitClosed(preview, Step))
+            throw new InvalidOperationException("Merge preview did not close.");
+        VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
+        Thread.Sleep(1000);
+        Assert.False(ReadRecordNotes(E2EContext.RecordNameA).Contains("Skiptest.", StringComparison.Ordinal),
+            "Take-incoming did not revert the record.");
+    }
+
+    private static string ReadRecordNotes(string name)
+    {
+        var main = VaultFlows.MainWindow();
+        VaultFlows.SelectListItem(main, name);
+        UiQuery.MenuClick(main, "Items", "View");
+        var pin = UiQuery.FindWindow("Record PIN required", Step);
+        VaultFlows.TypeAccessPin(pin, E2EContext.RecordPins[name]);
+        var view = UiQuery.FindWindow("View password", Step);
+        var field = UiQuery.Find(view, "Notes", Step);
+        var value = (ValuePattern)field.GetCurrentPattern(ValuePattern.Pattern);
+        string text = value.Current.Value;
+        UiQuery.ClickButton(view, "Close", Step);
+        if (!UiQuery.WaitClosed(view, Step))
+            throw new InvalidOperationException("View password did not close.");
+        return text;
     }
 
     private static AutomationElement FindPreviewRow(AutomationElement preview, string name)
