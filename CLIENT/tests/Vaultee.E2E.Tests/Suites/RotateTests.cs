@@ -13,6 +13,8 @@ internal static class RotateTests
     {
         TestRunner.Add("e2e/rotate-recovery-phrase", RotatePhrase);
         TestRunner.Add("e2e/renew-record-encryption", RenewEncryption);
+        TestRunner.Add("e2e/rotate-cancel-keeps-phrase", RotateCancelKeepsPhrase);
+        TestRunner.Add("e2e/renew-cancel-changes-nothing", RenewCancelChangesNothing);
     }
 
     private static void RotatePhrase()
@@ -46,5 +48,31 @@ internal static class RotateTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after renewal.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after renewal.");
+    }
+
+    private static void RotateCancelKeepsPhrase()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Rotate recovery phrase…");
+        VaultFlows.AnswerMessage("Rotate recovery", "Cancel");
+        Thread.Sleep(500);
+        Assert.True(UiQuery.TryFindWindow("Vault recovery sheet") is null,
+            "Cancelled rotation showed a new sheet.");
+        Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
+            "Cancelled rotation damaged the vault.");
+    }
+
+    private static void RenewCancelChangesNothing()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Renew record encryption…");
+        VaultFlows.AnswerMessage("Renew encryption", "Cancel");
+        Thread.Sleep(500);
+        Assert.True(UiQuery.TryFindWindow("Record PIN required") is null,
+            "Cancelled renewal prompted for PINs.");
+        Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
+            "Cancelled renewal damaged the vault.");
     }
 }

@@ -31,6 +31,7 @@ internal static class RecordTests
         TestRunner.Add("e2e/record-multi-delete", MultiDelete);
         TestRunner.Add("e2e/record-mfa-set-on-edit", MfaSetOnEdit);
         TestRunner.Add("e2e/record-mfa-view-shows", MfaViewShows);
+        TestRunner.Add("e2e/record-note-content-required", NoteContentRequired);
     }
 
     private static void AddPasswordFull()
@@ -473,6 +474,43 @@ internal static class RecordTests
         UiQuery.ClickButton(view, "Close", Step);
         if (!UiQuery.WaitClosed(view, Step))
             throw new InvalidOperationException("View password did not close.");
+    }
+
+    private static void NoteContentRequired()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        int before = CountListItems(main, E2EContext.NoteListName);
+        UiQuery.MenuClick(main, "Items", "Add secure note");
+        var dialog = UiQuery.FindWindow("Add secure note", Step);
+        UiQuery.TypeInto(dialog, "Title", "E2E Empty", Step);
+        UiQuery.ClickButton(dialog, "OK", Step);
+        Thread.Sleep(1000);
+        NativeInput.Key(NativeInput.VK_RETURN);
+        Thread.Sleep(500);
+        UiQuery.ClickButton(dialog, "Cancel", Step);
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException("Add secure note did not close on Cancel.");
+        Thread.Sleep(500);
+        Assert.Equal(before, CountListItems(VaultFlows.MainWindow(), E2EContext.NoteListName));
+    }
+
+    private static int CountListItems(AutomationElement main, string fragment)
+    {
+        int count = 0;
+        foreach (var item in UiQuery.FindAll(main, ControlType.ListItem)
+            .Concat(UiQuery.FindAll(main, ControlType.DataItem)))
+        {
+            try
+            {
+                if (UiQuery.ReadLabel(item).Contains(fragment, StringComparison.Ordinal))
+                    count++;
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return count;
     }
 
     private static string ReadClipboardText()

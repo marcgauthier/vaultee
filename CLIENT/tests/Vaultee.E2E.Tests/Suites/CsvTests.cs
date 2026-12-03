@@ -16,6 +16,7 @@ internal static class CsvTests
         TestRunner.Add("e2e/csv-preview-cancel", PreviewCancel);
         TestRunner.Add("e2e/csv-skipped-rows-listed", SkippedRowsListed);
         TestRunner.Add("e2e/csv-duplicate-selected-imports", DuplicateSelectedImports);
+        TestRunner.Add("e2e/csv-file-cancel", FileCancel);
     }
 
     private static void ImportFull()
@@ -156,6 +157,17 @@ internal static class CsvTests
         var live = VaultFlows.MainWindow();
         Assert.Equal(2, CountListItems(live, E2EContext.CsvName1));
         Assert.Equal(2, CountListItems(live, E2EContext.CsvName2));
+    }
+
+    private static void FileCancel()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Import from CSV…");
+        VaultFlows.CancelNativeDialog("Open");
+        Thread.Sleep(500);
+        Assert.True(UiQuery.TryFindWindow("Import from CSV — map columns") is null,
+            "File-cancel opened the mapping dialog.");
     }
 
     private static int CountListItems(System.Windows.Automation.AutomationElement main, string fragment)

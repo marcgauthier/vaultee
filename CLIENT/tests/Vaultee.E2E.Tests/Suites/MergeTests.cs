@@ -18,6 +18,7 @@ internal static class MergeTests
         TestRunner.Add("e2e/merge-preview-cancel", PreviewCancel);
         TestRunner.Add("e2e/merge-skip-keeps-vault", SkipKeepsVault);
         TestRunner.Add("e2e/merge-take-incoming-reverts", TakeIncomingReverts);
+        TestRunner.Add("e2e/merge-cancel-at-file", CancelAtFile);
     }
 
     private static void ExportSnapshot()
@@ -229,6 +230,17 @@ internal static class MergeTests
         if (!UiQuery.WaitClosed(view, Step))
             throw new InvalidOperationException("View password did not close.");
         return text;
+    }
+
+    private static void CancelAtFile()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Recover selected entries…");
+        VaultFlows.CancelNativeDialog("Open");
+        Thread.Sleep(500);
+        Assert.True(UiQuery.TryFindWindow("Recover selected entries") is null,
+            "File-cancel opened the merge preview.");
     }
 
     private static AutomationElement FindPreviewRow(AutomationElement preview, string name)

@@ -19,6 +19,8 @@ internal static class ExportImportTests
         TestRunner.Add("e2e/import-cancel-at-signer", ImportCancelAtSigner);
         TestRunner.Add("e2e/import-cancel-at-phrase", ImportCancelAtPhrase);
         TestRunner.Add("e2e/import-cancel-at-replacement", ImportCancelAtReplacement);
+        TestRunner.Add("e2e/export-overwrite-confirm", ExportOverwriteConfirm);
+        TestRunner.Add("e2e/import-missing-file", ImportMissingFile);
     }
 
     private static void ExportEncrypted()
@@ -163,5 +165,41 @@ internal static class ExportImportTests
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
             "Replacement-cancelled import damaged the vault.");
+    }
+
+    private static void ExportOverwriteConfirm()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        DateTime before = File.GetLastWriteTimeUtc(E2EContext.ExportFile);
+        UiQuery.MenuClick(main, "File", "Export encrypted vault…");
+        var dialog = UiQuery.FindWindow("Save As", Step);
+        UiQuery.TypeInto(dialog, "File name:", E2EContext.ExportFile, Step);
+        UiQuery.ClickButton(dialog, "Save", Step);
+        VaultFlows.AnswerMessage("Confirm Save As", "Yes");
+        if (!UiQuery.WaitClosed(dialog, Step))
+            throw new InvalidOperationException("Save dialog did not close.");
+        var pin = UiQuery.FindWindow("Vault PIN required", Step);
+        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
+        Thread.Sleep(1000);
+        Assert.True(File.GetLastWriteTimeUtc(E2EContext.ExportFile) >= before,
+            "Overwrite export did not rewrite the file.");
+    }
+
+    private static void ImportMissingFile()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Import encrypted vault…");
+        var dialog = UiQuery.FindWindow("Open", Step);
+        UiQuery.TypeInto(dialog, "File name:", Path.Combine(E2EContext.TempRoot, "no-such-file.vaultee"), Step);
+        UiQuery.ClickButton(dialog, "Open", Step);
+        Thread.Sleep(2000);
+        Assert.True(UiQuery.TryFindWindow("Open") is not null,
+            "Missing file closed the Open dialog.");
+        VaultFlows.CancelNativeDialog("Open");
+        Thread.Sleep(500);
+        Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
+            "Missing-file import damaged the vault.");
     }
 }

@@ -15,6 +15,7 @@ internal static class PortableTests
         TestRunner.Add("e2e/portable-export-password", ExportPassword);
         TestRunner.Add("e2e/portable-import-password", ImportPassword);
         TestRunner.Add("e2e/portable-password-mismatch-rejected", PasswordMismatchRejected);
+        TestRunner.Add("e2e/portable-choice-cancel", ChoiceCancel);
     }
 
     private static void ExportCode()
@@ -139,5 +140,19 @@ internal static class PortableTests
             throw new InvalidOperationException("Export password did not close on Cancel.");
         Thread.Sleep(500);
         Assert.False(File.Exists(rejected), "Mismatched export password wrote a file.");
+    }
+
+    private static void ChoiceCancel()
+    {
+        VaultFlows.EnsureApp();
+        var main = VaultFlows.MainWindow();
+        UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
+        var choice = UiQuery.FindWindow("Portable export", Step);
+        UiQuery.ClickButton(choice, "Cancel", Step);
+        if (!UiQuery.WaitClosed(choice, Step))
+            throw new InvalidOperationException("Portable export choice did not close on Cancel.");
+        Thread.Sleep(500);
+        Assert.True(UiQuery.TryFindWindow("Save As") is null,
+            "Choice-cancel opened a save dialog.");
     }
 }
