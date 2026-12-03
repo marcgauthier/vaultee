@@ -79,7 +79,8 @@ internal static class SearchGroupTests
         var node = FindTreeNode(fresh, "e2e-new (");
         UiQuery.Click(node);
         Thread.Sleep(400);
-        VaultFlows.ContextMenuClick(node, "Rename…");
+        var refound = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
+        VaultFlows.ContextMenuClick(FindTreeNode(refound, "e2e-new ("), "Rename…");
         var rename = UiQuery.FindWindow("Rename group", Step);
         UiQuery.TypeInto(rename, "Group name", "e2e-renamed", Step);
         UiQuery.ClickButton(rename, "OK", Step);
@@ -94,7 +95,8 @@ internal static class SearchGroupTests
         var renamed = FindTreeNode(retree, "e2e-renamed (");
         UiQuery.Click(renamed);
         Thread.Sleep(400);
-        VaultFlows.ContextMenuClick(renamed, "Delete…");
+        var retree2 = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
+        VaultFlows.ContextMenuClick(FindTreeNode(retree2, "e2e-renamed ("), "Delete…");
         VaultFlows.AnswerMessage("Delete group", "Yes");
         Thread.Sleep(600);
         var final = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
@@ -166,7 +168,9 @@ internal static class SearchGroupTests
         var node = FindTreeNode(groups, "e2e (");
         UiQuery.Click(node);
         Thread.Sleep(400);
-        VaultFlows.ContextMenuClick(node, "Rename…");
+        // Re-find: selecting rebuilds tree nodes, killing the handle.
+        var fresh = UiQuery.Find(VaultFlows.MainWindow(), "Groups", ControlType.Tree, Step);
+        VaultFlows.ContextMenuClick(FindTreeNode(fresh, "e2e ("), "Rename…");
         var dialog = UiQuery.FindWindow("Rename group", Step);
         UiQuery.TypeInto(dialog, "Group name", "bad,name", Step);
         UiQuery.ClickButton(dialog, "OK", Step);

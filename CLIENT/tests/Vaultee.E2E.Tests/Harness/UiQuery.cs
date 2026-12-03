@@ -355,6 +355,16 @@ internal static class UiQuery
         Thread.Sleep(150);
     }
 
+    // Sets a ListView row checkbox through its toggle pattern: the glyph
+    // is too small to hit reliably with the mouse at any DPI.
+    public static void SetRowChecked(AutomationElement row, bool check)
+    {
+        var toggle = (TogglePattern)row.GetCurrentPattern(TogglePattern.Pattern);
+        if ((toggle.Current.ToggleState == ToggleState.On) != check)
+            toggle.Toggle();
+        Thread.Sleep(200);
+    }
+
     // Double-clicks a notification-area icon by tooltip prefix, opening
     // the overflow flyout if the icon is hidden. Real mouse input.
     public static void TrayDoubleClick(string prefix, TimeSpan timeout)

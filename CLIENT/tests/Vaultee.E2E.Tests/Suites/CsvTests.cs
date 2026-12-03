@@ -141,12 +141,7 @@ internal static class CsvTests
         var rows = UiQuery.FindAll(preview, System.Windows.Automation.ControlType.ListItem);
         Assert.True(rows.Count >= 2, "Duplicate preview should list both rows.");
         foreach (var row in rows)
-        {
-            var toggle = (System.Windows.Automation.TogglePattern)row.GetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern);
-            if (toggle.Current.ToggleState != System.Windows.Automation.ToggleState.On)
-                UiQuery.Click(row);
-            Thread.Sleep(200);
-        }
+            UiQuery.SetRowChecked(row, true);
         UiQuery.ClickButton(preview, "Import selected", Step);
         if (!UiQuery.WaitClosed(preview, Step))
             throw new InvalidOperationException("CSV preview did not close.");

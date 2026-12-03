@@ -15,6 +15,8 @@ internal static class PolicyTests
     {
         TestRunner.Add("e2e/policy-printing-disabled", PrintingDisabled);
         TestRunner.Add("e2e/policy-passphrase-floor", PassphraseFloor);
+        TestRunner.Add("e2e/policy-reauth-accept", ReauthAccept);
+        TestRunner.Add("e2e/policy-reauth-cancel", ReauthCancel);
     }
 
     private static void PrintingDisabled()
@@ -61,6 +63,54 @@ internal static class PolicyTests
             UiQuery.ClickButton(password, "Cancel", Step);
             if (!UiQuery.WaitClosed(password, Step))
                 throw new InvalidOperationException("Export password did not close on Cancel.");
+        }
+        finally
+        {
+            ClearPolicy();
+        }
+    }
+
+    private static void ReauthAccept()
+    {
+        VaultFlows.EnsureApp();
+        WritePolicy("RequireReauthOnExport", 1);
+        try
+        {
+            Thread.Sleep(2500);
+            var main = VaultFlows.MainWindow();
+            string file = System.IO.Path.Combine(E2EContext.TempRoot, "e2e-reauth.vaultee");
+            if (System.IO.File.Exists(file))
+                System.IO.File.Delete(file);
+            UiQuery.MenuClick(main, "File", "Export encrypted vault…");
+            VaultFlows.NativeFileDialog("Save As", file, save: true);
+            var pin = UiQuery.FindWindow("Vault PIN required", Step);
+            VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
+            Thread.Sleep(1000);
+            Assert.True(System.IO.File.Exists(file), "Reauthed export was not written.");
+        }
+        finally
+        {
+            ClearPolicy();
+        }
+    }
+
+    private static void ReauthCancel()
+    {
+        VaultFlows.EnsureApp();
+        WritePolicy("RequireReauthOnExport", 1);
+        try
+        {
+            Thread.Sleep(2500);
+            var main = VaultFlows.MainWindow();
+            string file = System.IO.Path.Combine(E2EContext.TempRoot, "e2e-reauth-cancelled.vaultee");
+            UiQuery.MenuClick(main, "File", "Export encrypted vault…");
+            VaultFlows.NativeFileDialog("Save As", file, save: true);
+            var pin = UiQuery.FindWindow("Vault PIN required", Step);
+            UiQuery.ClickButton(pin, "Cancel", Step);
+            if (!UiQuery.WaitClosed(pin, Step))
+                throw new InvalidOperationException("Reauth PIN did not close on Cancel.");
+            Thread.Sleep(500);
+            Assert.False(System.IO.File.Exists(file), "Cancelled reauth wrote an export file.");
         }
         finally
         {

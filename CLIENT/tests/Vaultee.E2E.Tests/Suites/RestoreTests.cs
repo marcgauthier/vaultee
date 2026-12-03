@@ -25,9 +25,7 @@ internal static class RestoreTests
             File.Delete(archive);
         UiQuery.MenuClick(main, "File", "Export encrypted vault…");
         VaultFlows.NativeFileDialog("Save As", archive, save: true);
-        var reauth = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(reauth, E2EContext.VaultPin);
-        Thread.Sleep(1000);
+        Thread.Sleep(1500);
         Assert.True(File.Exists(archive), "Restore snapshot was not written.");
         string cer = ExportTpmSignerCer();
 

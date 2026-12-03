@@ -28,9 +28,7 @@ internal static class MergeTests
             File.Delete(MergeFile);
         UiQuery.MenuClick(main, "File", "Export encrypted vault…");
         VaultFlows.NativeFileDialog("Save As", MergeFile, save: true);
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
-        Thread.Sleep(1000);
+        Thread.Sleep(1500);
         Assert.True(File.Exists(MergeFile), "Merge snapshot was not written.");
     }
 

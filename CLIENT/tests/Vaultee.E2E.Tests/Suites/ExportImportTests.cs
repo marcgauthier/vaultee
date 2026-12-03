@@ -14,7 +14,6 @@ internal static class ExportImportTests
         TestRunner.Add("e2e/export-cancel-no-file", ExportCancelNoFile);
         TestRunner.Add("e2e/import-roundtrip", ImportRoundtrip);
         TestRunner.Add("e2e/import-invalid-phrase-rejected", InvalidPhraseRejected);
-        TestRunner.Add("e2e/export-wrong-pin-cancel", ExportWrongPinCancel);
         TestRunner.Add("e2e/import-cancel-at-file", ImportCancelAtFile);
         TestRunner.Add("e2e/import-cancel-at-signer", ImportCancelAtSigner);
         TestRunner.Add("e2e/import-cancel-at-phrase", ImportCancelAtPhrase);
@@ -31,9 +30,9 @@ internal static class ExportImportTests
             File.Delete(E2EContext.ExportFile);
         UiQuery.MenuClick(main, "File", "Export encrypted vault…");
         VaultFlows.NativeFileDialog("Save As", E2EContext.ExportFile, save: true);
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
-        Thread.Sleep(1000);
+        // No reauth prompt by default; reauth is an enterprise policy
+        // covered by the policy suite.
+        Thread.Sleep(1500);
         Assert.True(File.Exists(E2EContext.ExportFile), "Export file was not written.");
         Assert.True(new FileInfo(E2EContext.ExportFile).Length > 0, "Export file is empty.");
     }
@@ -90,21 +89,6 @@ internal static class ExportImportTests
         Thread.Sleep(500);
         Assert.True(VaultFlows.HasListItem(VaultFlows.MainWindow(), E2EContext.RecordNameA),
             "Aborted import damaged the vault.");
-    }
-
-    private static void ExportWrongPinCancel()
-    {
-        VaultFlows.EnsureApp();
-        var main = VaultFlows.MainWindow();
-        string cancelled = Path.Combine(E2EContext.TempRoot, "e2e-pin-cancelled.vaultee");
-        UiQuery.MenuClick(main, "File", "Export encrypted vault…");
-        VaultFlows.NativeFileDialog("Save As", cancelled, save: true);
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        UiQuery.ClickButton(pin, "Cancel", Step);
-        if (!UiQuery.WaitClosed(pin, Step))
-            throw new InvalidOperationException("Reauth PIN did not close on Cancel.");
-        Thread.Sleep(500);
-        Assert.False(File.Exists(cancelled), "Cancelled reauth wrote an export file.");
     }
 
     private static void ImportCancelAtFile()
@@ -179,9 +163,7 @@ internal static class ExportImportTests
         VaultFlows.AnswerMessage("Confirm Save As", "Yes");
         if (!UiQuery.WaitClosed(dialog, Step))
             throw new InvalidOperationException("Save dialog did not close.");
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
-        Thread.Sleep(1000);
+        Thread.Sleep(1500);
         Assert.True(File.GetLastWriteTimeUtc(E2EContext.ExportFile) >= before,
             "Overwrite export did not rewrite the file.");
     }

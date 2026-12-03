@@ -30,8 +30,6 @@ internal static class PortableTests
         if (!UiQuery.WaitClosed(choice, Step))
             throw new InvalidOperationException("Portable export choice did not close.");
         VaultFlows.NativeFileDialog("Save As", E2EContext.PortableCodeFile, save: true);
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
         var sheet = UiQuery.FindWindow("Portable export code", UiQuery.SlowTimeout);
         string code = VaultFlows.ReadRecoverySheet(sheet);
         Assert.Equal(12, code.Split(' ').Length);
@@ -86,9 +84,7 @@ internal static class PortableTests
         UiQuery.ClickButton(password, "OK", Step);
         if (!UiQuery.WaitClosed(password, Step))
             throw new InvalidOperationException("Export password did not close.");
-        var pin = UiQuery.FindWindow("Vault PIN required", Step);
-        VaultFlows.TypeAccessPin(pin, E2EContext.VaultPin);
-        Thread.Sleep(1000);
+        Thread.Sleep(1500);
         Assert.True(File.Exists(E2EContext.PortablePasswordFile), "Password portable export was not written.");
     }
 
