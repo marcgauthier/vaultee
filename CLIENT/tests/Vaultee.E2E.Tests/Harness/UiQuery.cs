@@ -250,21 +250,28 @@ internal static class UiQuery
     }
 
     // Opens a menu path with real clicks: File -> "Add password". Every
-    // level gets a genuine click so dropdowns really open and refresh
-    // their item states; pattern-based expanding leaves stale states.
+    // level is resolved as a VISIBLE menu item desktop-wide after really
+    // clicking its parent: real dropdowns are popups, and the static tree
+    // also carries invisible items with stale states.
     public static void MenuClick(AutomationElement window, params string[] path)
     {
         if (path.Length == 0)
             throw new ArgumentException("Menu path is empty.", nameof(path));
-        AutomationElement scope = window;
+        try
+        {
+            _ = window.Current.ProcessId;
+        }
+        catch (ElementNotAvailableException)
+        {
+            throw Fail("Menu owner window is gone.", Desktop);
+        }
         for (int level = 0; level < path.Length; level++)
         {
-            var item = Find(scope, path[level], ControlType.MenuItem, DefaultTimeout);
+            var item = FindVisibleMenuItem(path[level], DefaultTimeout);
             if (level < path.Length - 1)
             {
                 Click(item);
                 Thread.Sleep(400);
-                scope = item;
             }
             else
             {
@@ -273,6 +280,30 @@ internal static class UiQuery
             }
         }
         Thread.Sleep(300);
+    }
+
+    private static AutomationElement FindVisibleMenuItem(string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var candidates = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+                new PropertyCondition(AutomationElement.NameProperty, name),
+                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
+            foreach (AutomationElement candidate in candidates)
+            {
+                try
+                {
+                    if (!candidate.Current.IsOffscreen)
+                        return candidate;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            Thread.Sleep(200);
+        }
+        throw Fail($"Visible menu item '{name}' not found.", Desktop);
     }
 
     // Selects a drop-down list entry with real clicks.
