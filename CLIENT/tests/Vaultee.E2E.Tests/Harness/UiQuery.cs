@@ -353,20 +353,9 @@ internal static class UiQuery
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            var candidates = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.NameProperty, name),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
-            foreach (AutomationElement candidate in candidates)
-            {
-                try
-                {
-                    if (!candidate.Current.IsOffscreen)
-                        return candidate;
-                }
-                catch (ElementNotAvailableException)
-                {
-                }
-            }
+            var found = TryFindVisibleMenuItem(name);
+            if (found is not null)
+                return found;
             Thread.Sleep(200);
         }
         return null;
@@ -377,23 +366,47 @@ internal static class UiQuery
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            var candidates = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.NameProperty, name),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
-            foreach (AutomationElement candidate in candidates)
-            {
-                try
-                {
-                    if (!candidate.Current.IsOffscreen)
-                        return candidate;
-                }
-                catch (ElementNotAvailableException)
-                {
-                }
-            }
+            var found = TryFindVisibleMenuItem(name);
+            if (found is not null)
+                return found;
             Thread.Sleep(200);
         }
         throw Fail($"Visible menu item '{name}' not found.", Desktop);
+    }
+
+    // Prefers matches living in a popup window over matches in the static
+    // menu tree, which can carry stale states; falls back to any visible
+    // match when popups nest under their owner.
+    private static AutomationElement? TryFindVisibleMenuItem(string name)
+    {
+        var candidates = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.NameProperty, name),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
+        AutomationElement? fallback = null;
+        var walker = TreeWalker.ControlViewWalker;
+        foreach (AutomationElement candidate in candidates)
+        {
+            try
+            {
+                if (candidate.Current.IsOffscreen)
+                    continue;
+                fallback ??= candidate;
+                var top = candidate;
+                var parent = walker.GetParent(candidate);
+                while (parent is not null)
+                {
+                    top = parent;
+                    parent = walker.GetParent(parent);
+                }
+                if (top.Current.ControlType == ControlType.Window &&
+                    !string.Equals(top.Current.Name, "Vaultee", StringComparison.Ordinal))
+                    return candidate;
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return fallback;
     }
 
     // Selects a drop-down list entry with real clicks.

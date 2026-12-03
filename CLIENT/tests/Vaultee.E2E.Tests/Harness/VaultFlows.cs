@@ -515,31 +515,36 @@ internal static class VaultFlows
     // Right-clicks an anchor control, then real-clicks a context menu item
     // by name. The item is resolved as a visible menu entry desktop-wide:
     // WinForms popups may nest under their owner instead of appearing
-    // top-level.
+    // top-level. Retries the right-click: a click on an inactive window
+    // only activates it.
     public static void ContextMenuClick(AutomationElement anchor, string itemName)
     {
-        UiQuery.RightClick(anchor);
         DateTime deadline = DateTime.UtcNow + Step;
         while (DateTime.UtcNow < deadline)
         {
-            var candidates = UiQuery.Desktop.FindAll(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.NameProperty, itemName),
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
-            foreach (AutomationElement candidate in candidates)
+            UiQuery.RightClick(anchor);
+            DateTime opened = DateTime.UtcNow + TimeSpan.FromSeconds(3);
+            while (DateTime.UtcNow < opened)
             {
-                try
+                var candidates = UiQuery.Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+                    new PropertyCondition(AutomationElement.NameProperty, itemName),
+                    new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem)));
+                foreach (AutomationElement candidate in candidates)
                 {
-                    if (candidate.Current.IsOffscreen)
-                        continue;
-                    UiQuery.Click(candidate);
-                    Thread.Sleep(300);
-                    return;
+                    try
+                    {
+                        if (candidate.Current.IsOffscreen)
+                            continue;
+                        UiQuery.Click(candidate);
+                        Thread.Sleep(300);
+                        return;
+                    }
+                    catch (ElementNotAvailableException)
+                    {
+                    }
                 }
-                catch (ElementNotAvailableException)
-                {
-                }
+                Thread.Sleep(200);
             }
-            Thread.Sleep(200);
         }
         throw new InvalidOperationException($"Context menu item '{itemName}' did not appear.");
     }
