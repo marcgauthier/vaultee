@@ -28,9 +28,9 @@ Saves flush a unique temporary file on the same volume before atomic replacement
 
 ## Start and transfer
 
-Run Vaultee from your normal Windows account. Both portable use and `/install` work with standard-user privileges. Install the matching .NET Desktop Runtime and any required smart-card middleware or drivers separately.
+Run Vaultee from your normal Windows account. Portable use works with standard-user privileges; `/install` requires administrator privileges. Install the matching .NET Desktop Runtime and any required smart-card middleware or drivers separately.
 
-1. Open the downloaded executable directly, or run `Vaultee.exe /install` from a regular terminal to install it for your Windows account. The installer places the app in `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers to start Vaultee at sign-in. Vault data lives in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
+1. Open the downloaded executable directly, or run `Vaultee.exe /install` as administrator to install it for all users. The installer places the app in `C:\Program Files\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers sign-in startup, legacy per-user install removal, and Controlled Folder Access vault protection. Vault data stays per user in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
 2. Select encryption and signing certificates, then choose **Create vault** or **Import vault**. New-vault setup tests card decryption and signing. Store the displayed recovery phrase safely.
 3. On later launches, unlock with the vault's enrolled signing key. If it is lost, the local recovery procedure uses your current phrase and an encryption or recovery card. Add passwords or secure notes from **Items**. All saves and deletes work locally.
 4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup. TPM-backed vaults without a recovery card can use **File → Export portable vault (TPM)…** instead, protected by a generated export code or your own password; handle that file as a full secret copy (see the security levels).

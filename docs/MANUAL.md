@@ -11,7 +11,7 @@ Vaultee is a standalone Windows password and secure-note vault with builds for .
 - Install the Desktop Runtime that matches your Vaultee build from [DOWNLOAD.md](DOWNLOAD.md). [Download .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) · [Download .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A supported PKI card and USB reader, or TPM 2.0 with the Windows Platform Crypto Provider
 
-Run the downloaded executable directly or use `/install` from a regular terminal under your own Windows account. Vaultee supports both launch methods and `/uninstall` with standard-user privileges. Installation writes to your profile and current-user registry. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
+Run the downloaded executable directly from your own Windows account, or install it for all users: right-click `Vaultee.exe`, choose **Run as administrator**, and run with `/install`. Installation requires administrator privileges and writes to Program Files, the machine Start Menu, and machine registry; each user's vault data stays in their own profile. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
 
 ### Command-Line Options
 Run `Vaultee.exe` with any of the following optional arguments:
@@ -19,11 +19,13 @@ Run `Vaultee.exe` with any of the following optional arguments:
 | Argument | What it does |
 | --- | --- |
 | *(none)* | Starts Vaultee. If a vault already exists, starts locked and opens the **Login** window so you can confirm your certificates. |
-| `/install` (or `--install`) | Installs Vaultee for the current Windows user (no administrator privileges required) into `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut, registers Vaultee in Windows **Installed Apps**, and asks whether Vaultee should start automatically with Windows. Existing vault data in `%LOCALAPPDATA%\Vaultee` is preserved. |
-| `/uninstall` (or `--uninstall`) | Removes the per-user installation, Start Menu shortcut, startup entry, and Installed Apps entry. Your encrypted vault data in `%LOCALAPPDATA%\Vaultee` is **not** deleted. |
+| `/install` (or `--install`) | Installs Vaultee for all users (administrator privileges required; refuses to run otherwise) into `C:\Program Files\Vaultee\Vaultee.exe`, creates a Start Menu shortcut, registers Vaultee in Windows **Installed Apps**, and offers automatic start with Windows, removal of a previous per-user install, and Controlled Folder Access protection for your vault folder. Vault data stays per user under `%LOCALAPPDATA%\Vaultee` and is preserved. |
+| `/uninstall` (or `--uninstall`) | Removes the machine-wide installation, Start Menu shortcut, startup entry, Installed Apps entry, and Vaultee's Controlled Folder Access entries, plus any legacy per-user install remnants. Encrypted vault data in user profiles is **not** deleted. |
 | `--tray` | Starts Vaultee locked and hidden in the Windows system tray. The **Login** window appears the first time you show Vaultee from the tray. |
 
-The Vaultee executable includes the blue-and-white **V** shield used by its Start Menu shortcut. To refresh an existing shortcut, close Vaultee and run the updated executable with `/install`.
+The Vaultee executable includes the blue-and-white **V** shield used by its Start Menu shortcut. To refresh an existing shortcut, close Vaultee and run the updated executable with `/install` as administrator.
+
+If Controlled Folder Access protection is selected, the installer adds your vault folder to Defender's protected folders, allowlists the installed executable, and turns enforcement on when it is currently off (enforcement applies machine-wide, not just to Vaultee). The per-user Installed Apps entry from a previous per-user install may remain listed until Windows refreshes it.
 
 ---
 
@@ -334,7 +336,7 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 
 | Path | Purpose |
 | --- | --- |
-| `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe` | Installed single-file application (when installed via `/install`). |
+| `C:\Program Files\Vaultee\Vaultee.exe` | Installed single-file application (when installed via `/install` as administrator). |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt` | Active DPAPI-protected local vault file. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.previous` | Automatic previous snapshot retained on atomic saves. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-*` | Encrypted pre-import backup created automatically before any vault import replaces the active vault. |

@@ -448,7 +448,7 @@ internal static class UiWorkflowTests
             () => new UnlockForm(fixture.Controller, (_, _) => { }),
             () => new PasswordAgeReportForm(fixture.Controller, _ => { }),
             () => new PasswordAgeAlertForm(2, 1, 30, () => { }, TimeSpan.FromMinutes(1)),
-            () => new InstallForm(UserInstaller.DefaultPaths()),
+            () => new InstallForm(UserInstaller.DefaultPaths(), legacyDetected: true, cfaAvailable: true),
             () => new AboutForm()
         };
         foreach (var create in factories)
@@ -1797,16 +1797,30 @@ internal static class UiWorkflowTests
         }
 
         var paths = UserInstaller.DefaultPaths();
-        using (var install = new InstallForm(paths))
+        using (var install = new InstallForm(paths, legacyDetected: true, cfaAvailable: true))
         {
             Show(install);
             Assert.False(install.StartWithWindows, "StartWithWindows should default to unchecked.");
-            var cb = Controls(install).OfType<CheckBox>().Single();
-            cb.Checked = true;
+            Assert.True(install.RemoveLegacy, "RemoveLegacy should default to checked when legacy is detected.");
+            Assert.False(install.ConfigureCfa, "ConfigureCfa should default to unchecked.");
+            var boxes = Controls(install).OfType<CheckBox>().ToList();
+            Assert.Equal(3, boxes.Count);
+            boxes.Single(b => b.Name == "StartWithWindows").Checked = true;
             Assert.True(install.StartWithWindows, "Checking box must enable StartWithWindows.");
+            boxes.Single(b => b.Name == "ConfigureCfa").Checked = true;
+            Assert.True(install.ConfigureCfa, "Checking box must enable ConfigureCfa.");
             var okBtn = Controls(install).OfType<Button>().Single(b => b.DialogResult == DialogResult.OK);
             var cancelBtn = Controls(install).OfType<Button>().Single(b => b.DialogResult == DialogResult.Cancel);
             Assert.True(okBtn.Visible && cancelBtn.Visible, "Install and Cancel buttons must be visible.");
+        }
+
+        using (var plain = new InstallForm(paths, legacyDetected: false, cfaAvailable: false))
+        {
+            Show(plain);
+            Assert.False(plain.RemoveLegacy, "RemoveLegacy must be false without a legacy install.");
+            Assert.False(plain.ConfigureCfa, "ConfigureCfa must be false when Defender is not manageable.");
+            var cfa = Controls(plain).OfType<CheckBox>().Single(b => b.Name == "ConfigureCfa");
+            Assert.False(cfa.Enabled, "CFA checkbox must disable when Defender is not manageable.");
         }
 
         using var f = new WorkflowTests.Fixture();

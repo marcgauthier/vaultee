@@ -46,7 +46,7 @@ Test execution, code verification, compliance certification, and security auditi
 - [x] Scope cached PINs to their vault, record and encrypted seal during normal opens, renewal and rotation.
   Source: [AppController.cs:433](../CLIENT/src/Vaultee/Services/AppController.cs:433), [AppController.cs:891](../CLIENT/src/Vaultee/Services/AppController.cs:891), [AppController.cs:924](../CLIENT/src/Vaultee/Services/AppController.cs:924).
 
-- [x] Enforce a persistent DPAPI-protected per-record PIN retry limit and escalating cooldown lockout (5 failures -> 1m/5m/15m/1h/24h), failing closed on state corruption or clock rollback.
+- [x] Enforce a persistent DPAPI-protected per-record PIN retry limit and escalating cooldown lockout (default 5 failures -> 1m/5m/15m/1h/24h; administrative MaxFailedUnlockAttempts 3–10), failing closed on state corruption or clock rollback.
   Source: [PinLockoutStore.cs:129](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:129), [PinLockoutStore.cs:167](../CLIENT/src/Vaultee.Core/Storage/PinLockoutStore.cs:167), [AppController.cs:890](../CLIENT/src/Vaultee/Services/AppController.cs:890), [MainForm.cs:982](../CLIENT/src/Vaultee/Forms/MainForm.cs:982).
 
 - [x] Block PIN verification when initialized retry state is missing.
@@ -151,7 +151,7 @@ Test execution, code verification, compliance certification, and security auditi
   Source: [AppController.cs:600](../CLIENT/src/Vaultee/Services/AppController.cs:600), [AppController.cs:540](../CLIENT/src/Vaultee/Services/AppController.cs:540), [TpmVaultKey.cs:44](../CLIENT/src/Vaultee/Services/TpmVaultKey.cs:44), [MainForm.cs:834](../CLIENT/src/Vaultee/Forms/MainForm.cs:834).
 
 - [x] Keep existing vaults locked until the active signer proves possession or the user completes vault recovery.
-  Source: [Program.cs:81](../CLIENT/src/Vaultee/Program.cs:81), [MainForm.cs:826](../CLIENT/src/Vaultee/Forms/MainForm.cs:826), [AppController.cs:288](../CLIENT/src/Vaultee/Services/AppController.cs:288), [AppController.cs:327](../CLIENT/src/Vaultee/Services/AppController.cs:327).
+  Source: [Program.cs:85](../CLIENT/src/Vaultee/Program.cs:85), [MainForm.cs:826](../CLIENT/src/Vaultee/Forms/MainForm.cs:826), [AppController.cs:288](../CLIENT/src/Vaultee/Services/AppController.cs:288), [AppController.cs:327](../CLIENT/src/Vaultee/Services/AppController.cs:327).
 
 - [x] Invalidate active operations, close secret and owned dialogs, clear cached PINs and clipboard, and hide windows to the tray on Windows session lock, disconnect, logoff, or suspend.
   Source: [SessionSecurity.cs:24](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:24), [SessionSecurity.cs:127](../CLIENT/src/Vaultee/Services/SessionSecurity.cs:127), [MainForm.cs:702](../CLIENT/src/Vaultee/Forms/MainForm.cs:702).
@@ -175,7 +175,7 @@ Test execution, code verification, compliance certification, and security auditi
   Source: [SecretForm.cs:5](../CLIENT/src/Vaultee/Services/SecretForm.cs:5), [RecordDialog.cs:414](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:414).
 
 - [x] Bind recovery-sheet printing to the original unlocked session. Reject stale confirmations and cancel stale print callbacks.
-  Source: [RecoverySheetForm.cs:148](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:148), [RecoverySheetForm.cs:211](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:211), [RecoverySheetForm.cs:182](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:182).
+  Source: [RecoverySheetForm.cs:148](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:148), [RecoverySheetForm.cs:182](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:182), [RecoverySheetForm.cs:211](../CLIENT/src/Vaultee/Forms/RecoverySheetForm.cs:211).
 
 - [x] Auto-hide revealed passwords after a configurable timeout (default 15 seconds, clamped 1–300 seconds) and on hide, close, or session lock.
   Source: [RecordDialog.cs:72](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:72), [RecordDialog.cs:405](../CLIENT/src/Vaultee/Forms/RecordDialog.cs:405), [AppSettings.cs:20](../CLIENT/src/Vaultee.Core/Storage/AppSettings.cs:20).
@@ -221,8 +221,17 @@ Test execution, code verification, compliance certification, and security auditi
 - [x] Sign release executables with Microsoft Azure Artifact Signing and verify product version, Authenticode signature, and timestamp before publishing.
   Source: [Publish-Signed.ps1:99](../CLIENT/deployment/Publish-Signed.ps1:99), [Publish-Signed.ps1:117](../CLIENT/deployment/Publish-Signed.ps1:117), [Publish-Signed.ps1:171](../CLIENT/deployment/Publish-Signed.ps1:171).
 
-- [x] Support per-user `/install` and `/uninstall` into `%LOCALAPPDATA%\Programs\Vaultee` without elevation, prompting for launch-at-Windows-login, registering Start Menu and per-user Uninstall entries, and preserving `%LOCALAPPDATA%\Vaultee` data files.
-  Source: [UserInstaller.cs:49](../CLIENT/src/Vaultee/Services/UserInstaller.cs:49), [UserInstaller.cs:101](../CLIENT/src/Vaultee/Services/UserInstaller.cs:101), [InstallForm.cs:6](../CLIENT/src/Vaultee/Forms/InstallForm.cs:6), [Program.cs:88](../CLIENT/src/Vaultee/Program.cs:88).
+- [x] Require elevation for `/install` and `/uninstall`, refusing standard users before any change.
+  Source: [Elevation.cs:8](../CLIENT/src/Vaultee/Services/Elevation.cs:8), [MachineInstaller.cs:55](../CLIENT/src/Vaultee/Services/MachineInstaller.cs:55), [Program.cs:105](../CLIENT/src/Vaultee/Program.cs:105), [Program.cs:154](../CLIENT/src/Vaultee/Program.cs:154).
+
+- [x] Install the single-file executable machine-wide into `C:\Program Files\Vaultee` with machine Start Menu, Uninstall, and Run entries, preserving per-user vault data and never writing user settings or profile files as admin.
+  Source: [MachineInstaller.cs:55](../CLIENT/src/Vaultee/Services/MachineInstaller.cs:55), [MachineInstaller.cs:94](../CLIENT/src/Vaultee/Services/MachineInstaller.cs:94), [InstallForm.cs:6](../CLIENT/src/Vaultee/Forms/InstallForm.cs:6), [Program.cs:105](../CLIENT/src/Vaultee/Program.cs:105).
+
+- [x] Migrate legacy per-user installs by removing their program files while preserving vault data, resolving the interactive user's profile under over-shoulder elevation.
+  Source: [MachineInstaller.cs:52](../CLIENT/src/Vaultee/Services/MachineInstaller.cs:52), [InteractiveUser.cs:14](../CLIENT/src/Vaultee/Services/InteractiveUser.cs:14), [UserInstaller.cs:30](../CLIENT/src/Vaultee/Services/UserInstaller.cs:30).
+
+- [x] Optionally protect the installing user's vault folder with Controlled Folder Access (folder plus exe allowlist, enforcement only when currently off) and remove only Vaultee's entries on uninstall.
+  Source: [DefenderCfa.cs:12](../CLIENT/src/Vaultee/Services/DefenderCfa.cs:12), [DefenderCfa.cs:24](../CLIENT/src/Vaultee/Services/DefenderCfa.cs:24), [DefenderCfa.cs:30](../CLIENT/src/Vaultee/Services/DefenderCfa.cs:30).
 
 ---
 
@@ -232,7 +241,7 @@ Test execution, code verification, compliance certification, and security auditi
   Source: [EnterprisePolicy.cs:138](../CLIENT/src/Vaultee.Core/Storage/EnterprisePolicy.cs:138), [EnterprisePolicy.cs:215](../CLIENT/src/Vaultee.Core/Storage/EnterprisePolicy.cs:215), [EnterprisePolicy.cs:225](../CLIENT/src/Vaultee.Core/Storage/EnterprisePolicy.cs:225).
 
 - [x] Read the 64-bit machine and user policy keys without elevation at startup before any vault opens, reload on registry change without restart, and re-read before sensitive operations.
-  Source: [WindowsPolicySource.cs:12](../CLIENT/src/Vaultee/Services/WindowsPolicySource.cs:12), [WindowsPolicySource.cs:110](../CLIENT/src/Vaultee/Services/WindowsPolicySource.cs:110), [Program.cs:92](../CLIENT/src/Vaultee/Program.cs:92).
+  Source: [WindowsPolicySource.cs:12](../CLIENT/src/Vaultee/Services/WindowsPolicySource.cs:12), [WindowsPolicySource.cs:110](../CLIENT/src/Vaultee/Services/WindowsPolicySource.cs:110), [Program.cs:96](../CLIENT/src/Vaultee/Program.cs:96).
 
 - [x] Clamp idle-lock and PIN-cache durations to their administrative maxima while preserving shorter user choices, and disable PIN caching when disallowed.
   Source: [EnterprisePolicy.cs:320](../CLIENT/src/Vaultee.Core/Storage/EnterprisePolicy.cs:320), [EnterprisePolicy.cs:330](../CLIENT/src/Vaultee.Core/Storage/EnterprisePolicy.cs:330), [AppController.cs:113](../CLIENT/src/Vaultee/Services/AppController.cs:113).

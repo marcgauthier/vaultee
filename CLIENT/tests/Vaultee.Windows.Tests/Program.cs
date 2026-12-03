@@ -26,6 +26,7 @@ internal static class Program
         // All suites use synthetic non-hardware certificates; hardware enforcement itself is unit-tested in Core.
         CertificateSelector.AllowNonHardwareKeysForTests = true;
         WorkflowTests.Register();
+        XProfileTests.Register();
         PkiReminderTests.Register();
         RecoveryTransferTests.Register();
         UiWorkflowTests.Register();

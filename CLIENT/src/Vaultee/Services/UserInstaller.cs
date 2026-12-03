@@ -27,15 +27,15 @@ internal sealed class UserInstaller
         Action<bool, string?> SetLaunchAtLogin,
         Action<string> DeleteFileOrSchedule);
 
-    internal static Paths DefaultPaths()
+    internal static Paths DefaultPaths(string? localAppDataRoot = null, string? roamingAppDataRoot = null)
     {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        string localAppData = localAppDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string appData = roamingAppDataRoot ?? Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
         string installDir = Path.Combine(localAppData, "Programs", "Vaultee");
         return new Paths(
             installDir,
             Path.Combine(installDir, "Vaultee.exe"),
-            AppSettings.DefaultDirectory,
+            Path.Combine(localAppData, "Vaultee"),
             Path.Combine(appData, "Microsoft", "Windows", "Start Menu", "Programs", "Vaultee.lnk"));
     }
 
@@ -46,11 +46,7 @@ internal sealed class UserInstaller
         LoginHelper.SetLaunchAtLogin,
         DeleteOrScheduleSelfRemoval);
 
-    internal static void Install(
-        string sourceExePath,
-        bool startWithWindows,
-        Paths? paths = null,
-        EnvironmentHooks? hooks = null)
+    internal static string ValidateSourceExe(string? sourceExePath)
     {
         if (string.IsNullOrWhiteSpace(sourceExePath))
             throw new InvalidOperationException("Missing application executable path.");
@@ -61,17 +57,14 @@ internal sealed class UserInstaller
         if (!sourceName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
             sourceName.Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Run the published Vaultee.exe single-file executable to install.");
+        return fullSource;
+    }
 
-        var p = paths ?? DefaultPaths();
-        var h = hooks ?? DefaultHooks();
-
-        Directory.CreateDirectory(p.InstallDirectory);
-        Directory.CreateDirectory(p.DataDirectory);
-
-        string fullDest = Path.GetFullPath(p.InstalledExePath);
+    internal static void CopyExecutable(string fullSource, string installDirectory, string fullDest)
+    {
         if (!string.Equals(fullSource, fullDest, StringComparison.OrdinalIgnoreCase))
         {
-            string tempDest = Path.Combine(p.InstallDirectory, ".Vaultee.install-" + Guid.NewGuid().ToString("N") + ".tmp");
+            string tempDest = Path.Combine(installDirectory, ".Vaultee.install-" + Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 File.Copy(fullSource, tempDest, overwrite: false);
@@ -83,6 +76,24 @@ internal sealed class UserInstaller
                 throw;
             }
         }
+    }
+
+    internal static void Install(
+        string sourceExePath,
+        bool startWithWindows,
+        Paths? paths = null,
+        EnvironmentHooks? hooks = null)
+    {
+        string fullSource = ValidateSourceExe(sourceExePath);
+
+        var p = paths ?? DefaultPaths();
+        var h = hooks ?? DefaultHooks();
+
+        Directory.CreateDirectory(p.InstallDirectory);
+        Directory.CreateDirectory(p.DataDirectory);
+
+        string fullDest = Path.GetFullPath(p.InstalledExePath);
+        CopyExecutable(fullSource, p.InstallDirectory, fullDest);
 
         h.CreateShortcut(p.StartMenuShortcutPath, fullDest, p.InstallDirectory);
 
@@ -152,28 +163,40 @@ internal sealed class UserInstaller
         Registry.CurrentUser.DeleteSubKeyTree(UninstallSubKey, throwOnMissingSubKey: false);
     }
 
-    internal static string SelfRemovalCommand(string fullExe, string directory)
+    // Deferred self-removal script: the running uninstaller cannot delete its
+    // own exe, so a hidden PowerShell process waits for it to exit (bounded),
+    // then deletes the exe with retries and removes the directory when empty.
+    // Single-quoted literals: only embedded ' needs doubling.
+    internal static string SelfRemovalCommand(string fullExe, string directory, int processId)
     {
-        string exe = fullExe.Replace("%", "%%");
-        string dir = directory.Replace("%", "%%");
-        return $"timeout /t 2 /nobreak >nul & del /f /q \"{exe}\" & rmdir \"{dir}\" 2>nul";
+        string exe = fullExe.Replace("'", "''");
+        string dir = directory.Replace("'", "''");
+        return $"Wait-Process -Id {processId} -Timeout 300 -ErrorAction SilentlyContinue; " +
+            $"for ($i = 0; $i -lt 10; $i++) {{ try {{ Remove-Item -LiteralPath '{exe}' -Force -ErrorAction Stop; break }} " +
+            "catch { Start-Sleep -Seconds 1 } }; " +
+            $"if ((Test-Path -LiteralPath '{dir}') -and @(Get-ChildItem -LiteralPath '{dir}' -Force).Count -eq 0) " +
+            $"{{ Remove-Item -LiteralPath '{dir}' -Force }}";
     }
 
-    private static void DeleteOrScheduleSelfRemoval(string exePath)
+    internal static void DeleteOrScheduleSelfRemoval(string exePath)
     {
         string fullExe = Path.GetFullPath(exePath);
         string? running = Environment.ProcessPath;
         if (running is not null && string.Equals(Path.GetFullPath(running), fullExe, StringComparison.OrdinalIgnoreCase))
         {
             string dir = Path.GetDirectoryName(fullExe)!;
-            var start = new ProcessStartInfo("cmd.exe")
+            var start = new ProcessStartInfo("powershell.exe")
             {
                 UseShellExecute = false,
                 CreateNoWindow = true,
                 WindowStyle = ProcessWindowStyle.Hidden
             };
-            start.ArgumentList.Add("/c");
-            start.ArgumentList.Add(SelfRemovalCommand(fullExe, dir));
+            start.ArgumentList.Add("-NoProfile");
+            start.ArgumentList.Add("-NonInteractive");
+            start.ArgumentList.Add("-ExecutionPolicy");
+            start.ArgumentList.Add("Bypass");
+            start.ArgumentList.Add("-Command");
+            start.ArgumentList.Add(SelfRemovalCommand(fullExe, dir, Environment.ProcessId));
             using var _ = Process.Start(start);
             return;
         }

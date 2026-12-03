@@ -1,0 +1,41 @@
+name: CI
+
+# Unattended verification only: solution build plus the Core and Windows
+# suites on both runtimes. Interactive desktop, headed UX, physical
+# hardware, and release signing stay local/manual by design; untrusted CI
+# never receives release keys.
+on:
+  push:
+  pull_request:
+
+jobs:
+  dotnet:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [net8.0, net10.0]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build solution
+        shell: pwsh
+        run: >
+          dotnet build CLIENT/Vaultee.sln -c Release --nologo
+          -p:VaulteeTargetFramework=${{ matrix.target }}
+          -p:WarningsNotAsErrors=SYSLIB0057
+      - name: Core tests
+        shell: pwsh
+        run: >
+          dotnet run --project CLIENT/tests/Vaultee.Core.Tests
+          -c Release --no-build -p:VaulteeTargetFramework=${{ matrix.target }}
+      - name: Windows tests (unattended)
+        shell: pwsh
+        run: >
+          dotnet run --project CLIENT/tests/Vaultee.Windows.Tests
+          -c Release --no-build -p:VaulteeTargetFramework=${{ matrix.target }}
+          -p:WarningsNotAsErrors=SYSLIB0057

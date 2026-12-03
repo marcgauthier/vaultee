@@ -13,9 +13,22 @@ public static class LoginHelper
         => SetLaunchAtLogin(enable, null);
 
     public static void SetLaunchAtLogin(bool enable, string? executablePath)
+        => SetLaunch(Registry.CurrentUser, enable, executablePath, "Cannot open the Run registry key.");
+
+    // Machine-wide launch entry managed by the installer (admin only).
+    public static void SetMachineLaunchAtLogin(bool enable, string? executablePath)
+        => SetLaunch(Registry.LocalMachine, enable, executablePath, "Cannot open the machine Run registry key.");
+
+    public static bool IsMachineLaunchAtLogin()
     {
-        using RegistryKey? key = Registry.CurrentUser.OpenSubKey(RunKey, writable: true)
-            ?? throw new InvalidOperationException("Cannot open the Run registry key.");
+        using RegistryKey? key = Registry.LocalMachine.OpenSubKey(RunKey, writable: false);
+        return key?.GetValue(ValueName) is not null;
+    }
+
+    private static void SetLaunch(RegistryKey hive, bool enable, string? executablePath, string error)
+    {
+        using RegistryKey? key = hive.OpenSubKey(RunKey, writable: true)
+            ?? throw new InvalidOperationException(error);
         if (enable)
         {
             string? path = string.IsNullOrWhiteSpace(executablePath)

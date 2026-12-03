@@ -26,6 +26,10 @@ internal static class Program
         using var mutex = new Mutex(true, MutexName, out bool createdNew);
         if (!createdNew)
         {
+            // Hidden (logon) starts exit silently so a machine-wide plus a
+            // per-user startup entry can never double-prompt.
+            if (options.StartHidden)
+                return;
             MessageBox.Show(
                 options.Install || options.Uninstall ? "Close Vaultee before installing or uninstalling." : "Vaultee is already running.",
                 "Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -98,20 +102,30 @@ internal static class Program
 
     private static void RunInstall(Mutex mutex)
     {
-        var paths = UserInstaller.DefaultPaths();
-        using var form = new InstallForm(paths);
+        if (!Elevation.IsElevated())
+        {
+            MessageBox.Show(
+                "Installing Vaultee requires administrator privileges.\n\nRight-click Vaultee.exe, choose \"Run as administrator\", then run with /install again.",
+                "Install Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var paths = MachineInstaller.DefaultPaths();
+        var (localAppData, roamingAppData) = InteractiveUser.ResolveRoots();
+        var legacy = UserInstaller.DefaultPaths(localAppData, roamingAppData);
+        bool legacyDetected = MachineInstaller.HasLegacyInstall(legacy);
+        using var form = new InstallForm(paths, legacyDetected, DefenderCfa.IsManageable());
         if (form.ShowDialog() != DialogResult.OK)
             return;
         try
         {
             string exe = Environment.ProcessPath ?? throw new InvalidOperationException("Missing application executable.");
-            UserInstaller.Install(exe, form.StartWithWindows, paths);
+            MachineInstaller.Install(exe, form.StartWithWindows, form.ConfigureCfa, form.RemoveLegacy, paths, legacy);
             string startupNote = form.StartWithWindows
-                ? "Vaultee is configured to start automatically with Windows."
-                : "Vaultee will not start automatically with Windows (you can enable this later in Settings).";
+                ? "Vaultee is configured to start automatically with Windows for all users."
+                : "Vaultee will not start automatically with Windows.";
             var launch = MessageBox.Show(
-                $"Vaultee has been installed for the current user:\n{paths.InstalledExePath}\n\n" +
-                $"Vault data is stored in:\n{paths.DataDirectory}\n\n" +
+                $"Vaultee has been installed for all users:\n{paths.InstalledExePath}\n\n" +
+                $"Each user's vault data stays in their own profile.\n\n" +
                 $"{startupNote}\n\nLaunch Vaultee now?",
                 "Vaultee installed",
                 MessageBoxButtons.YesNo,
@@ -120,23 +134,39 @@ internal static class Program
             {
                 mutex.ReleaseMutex();
                 mutex.Dispose();
-                using var _ = Process.Start(new ProcessStartInfo(paths.InstalledExePath) { UseShellExecute = true });
+                // Launch unelevated through Explorer so the app never inherits the installer's admin token.
+                using var _ = Process.Start(new ProcessStartInfo("explorer.exe", $"\"{paths.InstalledExePath}\"")
+                {
+                    UseShellExecute = true
+                });
             }
         }
         catch (Exception)
         {
             MessageBox.Show(
-                "Vaultee could not be installed. Make sure Vaultee is closed and run the published Vaultee.exe single-file executable.",
+                "Vaultee could not be installed. Make sure Vaultee is closed and run the published Vaultee.exe single-file executable as administrator.",
                 "Install Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }
 
     private static void RunUninstall()
     {
-        var paths = UserInstaller.DefaultPaths();
+        if (!Elevation.IsElevated())
+        {
+            MessageBox.Show(
+                "Uninstalling Vaultee requires administrator privileges.\n\nRight-click Vaultee.exe, choose \"Run as administrator\", then run with /uninstall again.",
+                "Uninstall Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        var paths = MachineInstaller.DefaultPaths();
+        var (localAppData, roamingAppData) = InteractiveUser.ResolveRoots();
+        var legacy = UserInstaller.DefaultPaths(localAppData, roamingAppData);
+        string legacyNote = MachineInstaller.HasLegacyInstall(legacy)
+            ? "\n\nA legacy per-user install was found and will also be removed (its vault data stays)."
+            : "";
         if (MessageBox.Show(
-            $"Uninstall Vaultee for the current user?\n\n" +
-            $"Your encrypted vault data in:\n{paths.DataDirectory}\nwill NOT be deleted.",
+            $"Uninstall Vaultee for all users?{legacyNote}\n\n" +
+            $"Encrypted vault data in user profiles will NOT be deleted.",
             "Uninstall Vaultee",
             MessageBoxButtons.YesNo,
             MessageBoxIcon.Question,
@@ -144,15 +174,15 @@ internal static class Program
             return;
         try
         {
-            UserInstaller.Uninstall(paths);
+            MachineInstaller.Uninstall(paths, legacy);
             MessageBox.Show(
-                $"Vaultee has been uninstalled.\n\nYour vault data was preserved in:\n{paths.DataDirectory}",
+                "Vaultee has been uninstalled.\n\nVault data in user profiles was preserved.",
                 "Uninstall Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
         catch (Exception)
         {
             MessageBox.Show(
-                "Vaultee could not be uninstalled completely. Close any running Vaultee window and try again.",
+                "Vaultee could not be uninstalled completely. Close any running Vaultee window and try again as administrator.",
                 "Uninstall Vaultee", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
     }

@@ -135,6 +135,26 @@ These cases require Windows DPAPI and dedicated test smart cards with available 
 
 Set VAULTEE_TEST_HARDWARE=1, VAULTEE_TEST_FILTER=hardware/, VAULTEE_TEST_CARD_ENC_THUMBPRINT and VAULTEE_TEST_CARD_SIGN_THUMBPRINT. Optionally set VAULTEE_TEST_CARD_RECOVERY_THUMBPRINT. Keep the primary card inserted in its USB reader. The reseal case verifies that changing preferences cannot replace the enrolled card. Once hardware testing is opted in, missing configuration is a failure rather than a silent software-key substitution.
 
+## Cross-profile DPAPI isolation (native and QEMU)
+
+Two drivers prove that one Windows profile cannot open another profile's copied vault file, with an authorized-export import as the positive control. Probes live in the `xprofile/` Windows test group and skip without `VAULTEE_XPROFILE_ROLE`; shared run-as helpers live in `CLIENT/tests/xprofile/RunAs.ps1`.
+
+Native (same machine, two local profiles; requires elevation plus TPM 2.0):
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File CLIENT/tests/xprofile/Test-CrossProfileIsolation.ps1
+~~~
+
+The driver creates disposable users, runs `xprofile/setup-vault` as A (real TPM enrollment, one record, portable export), copies A's vault directory into B's profile, runs `xprofile/negative-open` as B (must fail with `DPAPI unprotection failed`, Win32 `-2146893813`/`0x8009000B` `NTE_BAD_KEY_STATE`), then wipes B and runs `xprofile/positive-import` as B (fresh TPM enrollment plus authorized import must succeed). Users, profiles, and staging are removed afterwards; `-KeepUsers` preserves them for inspection.
+
+QEMU (separate Windows 11 machine; requires the `C:\temp\vaultee-vm` scaffold with ISO, plus elevation):
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File CLIENT/tests/xprofile/Start-VmCrossProfileTest.ps1
+~~~
+
+The orchestrator re-runs the native leg for host vault artifacts, boots the guest (unattended install on first run), and drives guest tasks over a host-only HTTP channel: runtime install, guest users, DPAPI probe as guest A, copied-vault refusal as guest A and guest B, and TPM-absent confirmation. The guest has no TPM (QEMU needs an external `swtpm`, which has no native Windows build), so in-guest vault enrollment and the guest-side import control stay out of scope until then; the native leg covers the authorized-import control on real hardware.
+
 ## Manual acceptance that automation cannot certify here
 
 Use fresh test vaults and record each result as pass/fail/pending:

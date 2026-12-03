@@ -129,10 +129,14 @@ public sealed class SettingsForm : Form
         };
         grid.Controls.Add(new Label { Text = "Show password timeout (seconds)", AutoSize = true });
         grid.Controls.Add(reveal);
+        bool machineLaunch = LoginHelper.IsMachineLaunchAtLogin();
         var launch = new CheckBox
         {
-            Text = "Launch at Windows login",
-            Checked = controller.Settings.LaunchAtLogin,
+            Text = machineLaunch
+                ? "Launch at Windows login (enabled for all users by the administrator)"
+                : "Launch at Windows login",
+            Checked = machineLaunch || controller.Settings.LaunchAtLogin,
+            Enabled = !machineLaunch,
             AutoSize = true
         };
         grid.Controls.Add(launch, 0, 8);
@@ -178,9 +182,10 @@ public sealed class SettingsForm : Form
             controller.Settings.PasswordMaxAgeDays = (int)maxAge.Value;
             controller.Settings.PasswordRevealSeconds = (int)reveal.Value;
             controller.ReloadCertificates();
-            if (launch.Checked != controller.Settings.LaunchAtLogin)
+            if (!machineLaunch && launch.Checked != controller.Settings.LaunchAtLogin)
                 setLaunchAtLogin(launch.Checked);
-            controller.Settings.LaunchAtLogin = launch.Checked;
+            if (!machineLaunch)
+                controller.Settings.LaunchAtLogin = launch.Checked;
             controller.SaveSettings();
             DialogResult = DialogResult.OK;
             Close();

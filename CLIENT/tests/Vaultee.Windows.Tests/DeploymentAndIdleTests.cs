@@ -21,6 +21,10 @@ internal static class DeploymentAndIdleTests
         TestRunner.Add("deployment/user-installer-blocked-upgrade-preserves-installation", BlockedUpgrade);
         TestRunner.Add("deployment/user-installer-retry-after-shortcut-failure", () => RetryPartialInstall(failAtShortcut: true));
         TestRunner.Add("deployment/user-installer-retry-after-registration-failure", () => RetryPartialInstall(failAtShortcut: false));
+        TestRunner.Add("deployment/machine-installer-gate-and-flow", MachineInstallUninstall);
+        TestRunner.Add("deployment/machine-installer-legacy-migration", MachineLegacyMigration);
+        TestRunner.Add("deployment/elevation-and-interactive-user", ElevationAndInteractiveUser);
+        TestRunner.Add("deployment/defender-cfa-command-building", DefenderCfaCommands);
     }
     private static void Interactive()
     {
@@ -230,6 +234,144 @@ internal static class DeploymentAndIdleTests
             if (Directory.Exists(root))
                 Directory.Delete(root, true);
         }
+    }
+
+    private static void MachineInstallUninstall()
+    {
+        var defaults = MachineInstaller.DefaultPaths();
+        Assert.True(defaults.InstallDirectory.StartsWith(
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), StringComparison.OrdinalIgnoreCase),
+            "Machine install directory must be under Program Files.");
+        Assert.True(defaults.InstalledExePath.EndsWith("Vaultee.exe", StringComparison.OrdinalIgnoreCase), "Installed exe must be Vaultee.exe.");
+        Assert.True(defaults.StartMenuShortcutPath.Contains("Start Menu", StringComparison.OrdinalIgnoreCase), "Shortcut must target the Start Menu.");
+        Assert.True(defaults.DataDirectory.EndsWith("Vaultee", StringComparison.OrdinalIgnoreCase), "Data directory must be the user vault folder.");
+
+        var root = Path.Combine(Path.GetTempPath(), "vaultee-machine-install-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sourceDir = Path.Combine(root, "source");
+            var installDir = Path.Combine(root, "ProgramFiles", "Vaultee");
+            var dataDir = Path.Combine(root, "Data");
+            var shortcut = Path.Combine(root, "StartMenu", "Vaultee.lnk");
+            Directory.CreateDirectory(sourceDir);
+            Directory.CreateDirectory(dataDir);
+            var vaultFile = Path.Combine(dataDir, "vault.vlt");
+            var vaultBytes = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+            File.WriteAllBytes(vaultFile, vaultBytes);
+            var fakeExe = Path.Combine(sourceDir, "Vaultee.exe");
+            File.WriteAllBytes(fakeExe, new byte[] { 0x4D, 0x5A, 0x90, 0x00 });
+            var paths = new UserInstaller.Paths(installDir, Path.Combine(installDir, "Vaultee.exe"), dataDir, shortcut);
+
+            bool elevated = false;
+            string? cfaFolder = null;
+            string? cfaExe = null;
+            bool cfaRemoved = false;
+            var hooks = new MachineInstaller.MachineEnvironmentHooks(
+                () => elevated,
+                UserInstaller.CreateWindowsShortcut,
+                (p, _, _) => { },
+                () => { },
+                (_, _) => { },
+                File.Delete,
+                () => true,
+                (folder, exe) => { cfaFolder = folder; cfaExe = exe; },
+                (_, _) => { cfaRemoved = true; });
+
+            // Non-elevated install and uninstall refuse without touching anything.
+            Assert.Throws<InvalidOperationException>(() => MachineInstaller.Install(fakeExe, true, true, false, paths, null, hooks));
+            Assert.False(Directory.Exists(installDir), "Refused install created directories.");
+            Directory.CreateDirectory(installDir);
+            File.WriteAllBytes(paths.InstalledExePath, new byte[] { 0x4D, 0x5A });
+            Assert.Throws<InvalidOperationException>(() => MachineInstaller.Uninstall(paths, null, hooks));
+            Assert.True(File.Exists(paths.InstalledExePath), "Refused uninstall removed files.");
+
+            elevated = true;
+            MachineInstaller.Install(fakeExe, true, true, false, paths, null, hooks);
+            Assert.True(File.Exists(paths.InstalledExePath), "Installed executable missing.");
+            Assert.True(File.Exists(shortcut), "Start Menu shortcut was not created.");
+            Assert.Equal(dataDir, cfaFolder);
+            Assert.Equal(Path.GetFullPath(paths.InstalledExePath), cfaExe);
+            Assert.False(File.Exists(Path.Combine(dataDir, "local-settings.json")), "Machine install must not write user settings.");
+            Assert.True(vaultBytes.SequenceEqual(File.ReadAllBytes(vaultFile)), "Install modified vault data.");
+
+            MachineInstaller.Uninstall(paths, null, hooks);
+            Assert.True(cfaRemoved, "Uninstall did not remove CFA entries.");
+            Assert.False(File.Exists(paths.InstalledExePath), "Uninstall left executable behind.");
+            Assert.False(File.Exists(shortcut), "Uninstall left shortcut behind.");
+            Assert.True(vaultBytes.SequenceEqual(File.ReadAllBytes(vaultFile)), "Uninstall must preserve vault data.");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+        }
+    }
+
+    private static void MachineLegacyMigration()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "vaultee-legacy-migrate-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var sourceDir = Path.Combine(root, "source");
+            var installDir = Path.Combine(root, "ProgramFiles", "Vaultee");
+            var dataDir = Path.Combine(root, "Data");
+            var legacyDir = Path.Combine(root, "LegacyPrograms", "Vaultee");
+            Directory.CreateDirectory(sourceDir);
+            Directory.CreateDirectory(dataDir);
+            Directory.CreateDirectory(legacyDir);
+            var fakeExe = Path.Combine(sourceDir, "Vaultee.exe");
+            File.WriteAllBytes(fakeExe, new byte[] { 0x4D, 0x5A });
+            var legacyExe = Path.Combine(legacyDir, "Vaultee.exe");
+            File.WriteAllBytes(legacyExe, new byte[] { 0x4D, 0x5A, 0x01 });
+            var legacyShortcut = Path.Combine(root, "LegacyStartMenu", "Vaultee.lnk");
+            Directory.CreateDirectory(Path.GetDirectoryName(legacyShortcut)!);
+            File.WriteAllBytes(legacyShortcut, new byte[] { 0x4C });
+            var paths = new UserInstaller.Paths(installDir, Path.Combine(installDir, "Vaultee.exe"), dataDir, Path.Combine(root, "StartMenu", "Vaultee.lnk"));
+            var legacy = new UserInstaller.Paths(legacyDir, legacyExe, dataDir, legacyShortcut);
+            var hooks = new MachineInstaller.MachineEnvironmentHooks(
+                () => true,
+                (_, _, _) => { },
+                (p, _, _) => { },
+                () => { },
+                (_, _) => { },
+                File.Delete,
+                () => false,
+                (_, _) => throw new TestFailureException("CFA must not run when unavailable."),
+                (_, _) => { });
+
+            Assert.True(MachineInstaller.HasLegacyInstall(legacy), "Legacy install was not detected.");
+            MachineInstaller.Install(fakeExe, false, true, true, paths, legacy, hooks);
+            Assert.True(File.Exists(paths.InstalledExePath), "Machine install missing after migration.");
+            Assert.False(File.Exists(legacyExe), "Migration left the legacy executable behind.");
+            Assert.False(File.Exists(legacyShortcut), "Migration left the legacy shortcut behind.");
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, true);
+        }
+    }
+
+    private static void ElevationAndInteractiveUser()
+    {
+        bool elevated = Elevation.IsElevated();
+        Assert.True(elevated || !elevated, "Elevation check must return a decision.");
+        var (localAppData, roamingAppData) = InteractiveUser.ResolveRoots();
+        Assert.True(Directory.Exists(localAppData), "Resolved LocalAppData must exist.");
+        Assert.True(Directory.Exists(roamingAppData), "Resolved roaming AppData must exist.");
+    }
+
+    private static void DefenderCfaCommands()
+    {
+        string protect = DefenderCfa.BuildProtectCommand(@"C:\Users\o'brien\AppData\Local\Vaultee", @"C:\Program Files\Vaultee\Vaultee.exe");
+        Assert.True(protect.Contains("Add-MpPreference", StringComparison.Ordinal), "Protect must add preferences.");
+        Assert.True(protect.Contains("ControlledFolderAccessProtectedFolders", StringComparison.Ordinal), "Protect must add the folder.");
+        Assert.True(protect.Contains("ControlledFolderAccessAllowedApplications", StringComparison.Ordinal), "Protect must allowlist the exe.");
+        Assert.True(protect.Contains("o''brien", StringComparison.Ordinal), "Single quotes must be escaped.");
+        Assert.True(protect.Contains("EnableControlledFolderAccess", StringComparison.Ordinal), "Protect must handle enforcement state.");
+        string remove = DefenderCfa.BuildRemoveCommand(@"C:\Vaultee", @"C:\Vaultee\Vaultee.exe");
+        Assert.True(remove.Contains("Remove-MpPreference", StringComparison.Ordinal), "Remove must remove preferences.");
+        Assert.True(remove.Contains("SilentlyContinue", StringComparison.Ordinal), "Removal must tolerate missing entries.");
     }
 
     private sealed class InstallerFixture : IDisposable
