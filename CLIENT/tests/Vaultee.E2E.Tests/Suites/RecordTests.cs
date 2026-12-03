@@ -537,8 +537,7 @@ internal static class RecordTests
         DateTime deadline = DateTime.UtcNow + Step;
         while (DateTime.UtcNow < deadline)
         {
-            foreach (AutomationElement candidate in UiQuery.Desktop.FindAll(
-                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, title)))
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows(title))
             {
                 try
                 {

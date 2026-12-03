@@ -15,8 +15,8 @@ internal static class AppDriver
         {
             string baseDir = AppContext.BaseDirectory;
             string framework = new DirectoryInfo(baseDir.TrimEnd(Path.DirectorySeparatorChar)).Name;
-            string dll = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..",
-                "src", "Vaultee", "bin", "Release", framework + "-windows", "Vaultee.dll"));
+            string dll = Path.GetFullPath(Path.Combine(baseDir, "..", "..", "..", "..", "..",
+                "src", "Vaultee", "bin", "Release", framework, "Vaultee.dll"));
             if (!File.Exists(dll))
                 throw new InvalidOperationException(
                     $"Application build not found: {dll}. Build the solution in Release first.");
@@ -58,6 +58,17 @@ internal static class AppDriver
             foreach (var process in running)
                 process.Dispose();
         }
+        // A stuck dotnet-hosted copy holds the same mutex without the
+        // Vaultee process name; refuse rather than fail every launch.
+        try
+        {
+            using var mutex = Mutex.OpenExisting(@"Global\Vaultee-7d2f9a41-single-instance");
+            throw new InvalidOperationException(
+                "The Vaultee single-instance lock is held. Kill leftover Vaultee/dotnet test processes first.");
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+        }
     }
 
     public static Process Launch(string arguments = "")
@@ -69,12 +80,41 @@ internal static class AppDriver
             CreateNoWindow = true,
             WorkingDirectory = Path.GetDirectoryName(AppDll)!,
         };
+        // The Release app relaunches itself and lets the parent exit when
+        // diagnostics are on; start it the production way so the tracked
+        // process IS the application.
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        start.Environment.Remove("DOTNET_DiagnosticPorts");
         tracked = Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start the application under test.");
         Thread.Sleep(1500);
         if (tracked.HasExited)
-            throw new InvalidOperationException($"Application exited immediately (code {tracked.ExitCode}).");
+            throw new InvalidOperationException(
+                $"Application exited immediately (code {tracked.ExitCode}). {FindEarlyPopup()}");
         return tracked;
+    }
+
+    // Names the modal popup a failed launch may have left behind (usually
+    // the single-instance guard) so failures explain themselves.
+    private static string FindEarlyPopup()
+    {
+        try
+        {
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows("Vaultee"))
+            {
+                foreach (var label in UiQuery.FindAll(candidate, ControlType.Text))
+                {
+                    string text = UiQuery.ReadLabel(label);
+                    if (text.Contains("already running", StringComparison.OrdinalIgnoreCase) ||
+                        text.Contains("Close Vaultee", StringComparison.OrdinalIgnoreCase))
+                        return $"Popup says: {text}";
+                }
+            }
+        }
+        catch (ElementNotAvailableException)
+        {
+        }
+        return "No popup found.";
     }
 
     // Starts an additional untracked process (second-instance guard,
@@ -86,6 +126,8 @@ internal static class AppDriver
             UseShellExecute = false,
             CreateNoWindow = true,
         };
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        start.Environment.Remove("DOTNET_DiagnosticPorts");
         return Process.Start(start)
             ?? throw new InvalidOperationException($"Failed to start {exePath}.");
     }
@@ -100,6 +142,8 @@ internal static class AppDriver
             CreateNoWindow = true,
             WorkingDirectory = Path.GetDirectoryName(AppDll)!,
         };
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        start.Environment.Remove("DOTNET_DiagnosticPorts");
         return Process.Start(start)
             ?? throw new InvalidOperationException("Failed to start a second instance.");
     }

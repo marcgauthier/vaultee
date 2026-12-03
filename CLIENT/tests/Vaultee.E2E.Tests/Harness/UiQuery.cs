@@ -14,16 +14,28 @@ internal static class UiQuery
 
     public static AutomationElement Desktop => AutomationElement.RootElement;
 
+    // All top-level or nested windows with an exact title. WinForms
+    // modal dialogs nest under their owner in the UI tree instead of
+    // appearing as desktop children, so this searches descendants.
+    public static IReadOnlyList<AutomationElement> FindAllWindows(string title)
+    {
+        var found = Desktop.FindAll(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.NameProperty, title),
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window)));
+        var list = new List<AutomationElement>(found.Count);
+        foreach (AutomationElement element in found)
+            list.Add(element);
+        return list;
+    }
+
     public static AutomationElement FindWindow(string title, TimeSpan timeout)
     {
         DateTime deadline = DateTime.UtcNow + timeout;
-        AutomationElement? found = null;
         while (DateTime.UtcNow < deadline)
         {
-            found = Desktop.FindFirst(TreeScope.Children,
-                new PropertyCondition(AutomationElement.NameProperty, title));
-            if (found is not null)
-                return found;
+            var found = FindAllWindows(title);
+            if (found.Count != 0)
+                return found[0];
             Thread.Sleep(250);
         }
         throw Fail($"Window '{title}' did not appear.", Desktop);
@@ -31,8 +43,8 @@ internal static class UiQuery
 
     public static AutomationElement? TryFindWindow(string title)
     {
-        return Desktop.FindFirst(TreeScope.Children,
-            new PropertyCondition(AutomationElement.NameProperty, title));
+        var found = FindAllWindows(title);
+        return found.Count != 0 ? found[0] : null;
     }
 
     public static bool WaitClosed(AutomationElement window, TimeSpan timeout)
@@ -222,6 +234,65 @@ internal static class UiQuery
         Thread.Sleep(150);
     }
 
+    // Double-clicks a notification-area icon by tooltip prefix, opening
+    // the overflow flyout if the icon is hidden. Real mouse input.
+    public static void TrayDoubleClick(string prefix, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        bool overflowOpened = false;
+        while (DateTime.UtcNow < deadline)
+        {
+            var button = FindTrayButton(prefix);
+            if (button is not null)
+            {
+                DoubleClick(button);
+                return;
+            }
+            if (!overflowOpened)
+            {
+                var chevron = FindTrayButton("Show Hidden Icons");
+                if (chevron is not null)
+                {
+                    Click(chevron);
+                    overflowOpened = true;
+                }
+            }
+            Thread.Sleep(400);
+        }
+        throw Fail($"Tray icon '{prefix}…' not found.", Desktop);
+    }
+
+    public static void DoubleClick(AutomationElement element)
+    {
+        if (!element.TryGetClickablePoint(out System.Windows.Point point))
+        {
+            var rect = element.Current.BoundingRectangle;
+            if (rect == System.Windows.Rect.Empty)
+                throw Fail("Control has no clickable point.", element);
+            point = new System.Windows.Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2);
+        }
+        NativeInput.DoubleClick((int)point.X, (int)point.Y);
+    }
+
+    private static AutomationElement? FindTrayButton(string prefix)
+    {
+        var buttons = Desktop.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button));
+        foreach (AutomationElement button in buttons)
+        {
+            try
+            {
+                string name = button.Current.Name ?? "";
+                if (name.StartsWith(prefix, StringComparison.Ordinal))
+                    return button;
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return null;
+    }
+
     // Reads a label's visible text. For non-secret labels only; callers
     // must never pass secret fields here.
     public static string ReadLabel(AutomationElement element)
@@ -247,8 +318,15 @@ internal static class UiQuery
             string name = element.Current.Name ?? "";
             if (name.Length > 80)
                 name = name[..80];
-            dump.Append(' ', depth * 2).Append(element.Current.ControlType.ProgrammaticName)
-                .Append(" '").Append(name).AppendLine("'");
+            string type = "?";
+            try
+            {
+                type = element.Current.ControlType?.ProgrammaticName?.Split('.').LastOrDefault() ?? "?";
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+            dump.Append(' ', depth * 2).Append(type).Append(" '").Append(name).AppendLine("'");
             var children = element.FindAll(TreeScope.Children, Condition.TrueCondition);
             int count = 0;
             foreach (AutomationElement child in children)
@@ -258,7 +336,7 @@ internal static class UiQuery
                 Dump(child, dump, depth + 1);
             }
         }
-        catch (ElementNotAvailableException)
+        catch (Exception ex) when (ex is ElementNotAvailableException or InvalidOperationException or NullReferenceException)
         {
             dump.Append(' ', depth * 2).AppendLine("<unavailable>");
         }

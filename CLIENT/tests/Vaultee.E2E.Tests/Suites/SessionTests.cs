@@ -20,12 +20,13 @@ internal static class SessionTests
     {
         VaultFlows.EnsureApp();
         SetIdleMinutes("1");
-        // No input at all for 75 seconds: any SendInput would reset idle.
+        // No input at all: any SendInput would reset idle. Lock hides to
+        // tray without showing login, so watch for disappearance.
         DateTime deadline = DateTime.UtcNow + TimeSpan.FromSeconds(90);
         bool locked = false;
         while (DateTime.UtcNow < deadline)
         {
-            if (UiQuery.TryFindWindow("Vaultee — Login") is not null)
+            if (UiQuery.TryFindWindow("Vaultee") is null)
             {
                 locked = true;
                 break;
@@ -33,6 +34,7 @@ internal static class SessionTests
             Thread.Sleep(2000);
         }
         Assert.True(locked, "Idle lock did not engage within 90 seconds.");
+        VaultFlows.RestoreFromTray();
         VaultFlows.EnsureUnlocked();
         SetIdleMinutes("120");
     }
@@ -65,21 +67,7 @@ internal static class SessionTests
         bool hidden = false;
         while (DateTime.UtcNow < deadline)
         {
-            var window = UiQuery.TryFindWindow("Vaultee");
-            if (window is null)
-            {
-                hidden = true;
-                break;
-            }
-            try
-            {
-                if (window.Current.IsOffscreen)
-                {
-                    hidden = true;
-                    break;
-                }
-            }
-            catch (ElementNotAvailableException)
+            if (UiQuery.TryFindWindow("Vaultee") is null)
             {
                 hidden = true;
                 break;
@@ -98,9 +86,8 @@ internal static class SessionTests
                 throw new InvalidOperationException("Second instance did not exit.");
         }
 
-        AppDriver.Stop();
-        AppDriver.Launch();
-        VaultFlows.EnsureUnlocked();
+        // Double-clicking the tray icon restores the unlocked window.
+        VaultFlows.RestoreFromTray();
         VaultFlows.MainWindow();
     }
 

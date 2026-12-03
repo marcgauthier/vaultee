@@ -30,6 +30,7 @@ internal static class UnlockTests
     {
         VaultFlows.EnsureApp();
         VaultFlows.LockApp();
+        VaultFlows.RestoreFromTray();
         var login = UiQuery.FindWindow("Vaultee — Login", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(login, "Unlock vault", UiQuery.DefaultTimeout);
         var pin = UiQuery.FindWindow("Vault PIN required", UiQuery.SlowTimeout);

@@ -23,12 +23,27 @@ internal static class VaultFlows
         EnsureUnlocked();
     }
 
-    // If the login window is showing, performs a real typed unlock.
+    // Leaves the app unlocked with the main window visible, starting
+    // from any state: already unlocked, login showing, or hidden to
+    // tray (tray restore is the real user path back).
     public static void EnsureUnlocked()
     {
-        var login = UiQuery.TryFindWindow("Vaultee — Login");
-        if (login is null)
+        if (UiQuery.TryFindWindow("Vaultee — Login") is not null)
+        {
+            UnlockFromLogin();
             return;
+        }
+        if (UiQuery.TryFindWindow("Vaultee") is not null)
+            return;
+        RestoreFromTray();
+        if (UiQuery.TryFindWindow("Vaultee — Login") is not null)
+            UnlockFromLogin();
+        MainWindow();
+    }
+
+    private static void UnlockFromLogin()
+    {
+        var login = UiQuery.FindWindow("Vaultee — Login", Step);
         UiQuery.ClickButton(login, "Unlock vault", Step);
         var pin = UiQuery.FindWindow("Vault PIN required", Step);
         TypeAccessPin(pin, E2EContext.VaultPin);
@@ -37,11 +52,34 @@ internal static class VaultFlows
         MainWindow();
     }
 
+    // Double-clicks the tray icon and waits for the login window (locked)
+    // or the main window (unlocked) to come back.
+    public static void RestoreFromTray()
+    {
+        UiQuery.TrayDoubleClick("Vaultee", Step);
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (UiQuery.TryFindWindow("Vaultee — Login") is not null ||
+                UiQuery.TryFindWindow("Vaultee") is not null)
+                return;
+            Thread.Sleep(300);
+        }
+        throw new InvalidOperationException("Tray restore showed no window.");
+    }
+
     public static void LockApp()
     {
         var main = MainWindow();
         UiQuery.MenuClick(main, "File", "Lock");
-        UiQuery.FindWindow("Vaultee — Login", Step);
+        DateTime deadline = DateTime.UtcNow + Step;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (UiQuery.TryFindWindow("Vaultee") is null)
+                return;
+            Thread.Sleep(300);
+        }
+        throw new InvalidOperationException("Main window did not hide to tray on lock.");
     }
 
     // Types a 6-digit PIN into an Access-mode dialog (auto-submits).
@@ -144,8 +182,7 @@ internal static class VaultFlows
         DateTime deadline = DateTime.UtcNow + Step;
         while (DateTime.UtcNow < deadline)
         {
-            foreach (AutomationElement candidate in UiQuery.Desktop.FindAll(
-                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, title)))
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows(title))
             {
                 try
                 {
@@ -173,8 +210,7 @@ internal static class VaultFlows
         DateTime deadline = DateTime.UtcNow + Step;
         while (DateTime.UtcNow < deadline)
         {
-            foreach (AutomationElement candidate in UiQuery.Desktop.FindAll(
-                TreeScope.Children, new PropertyCondition(AutomationElement.NameProperty, title)))
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows(title))
             {
                 try
                 {
@@ -369,9 +405,7 @@ internal static class VaultFlows
         DateTime deadline = DateTime.UtcNow + timeout;
         while (DateTime.UtcNow < deadline)
         {
-            var candidates = UiQuery.Desktop.FindAll(TreeScope.Children,
-                new PropertyCondition(AutomationElement.NameProperty, title));
-            foreach (AutomationElement candidate in candidates)
+            foreach (AutomationElement candidate in UiQuery.FindAllWindows(title))
             {
                 try
                 {

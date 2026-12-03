@@ -155,7 +155,7 @@ public static class TestRunner
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"FAIL {name}: {ex.Message}");
+                Console.WriteLine($"FAIL {name}: {ex}");
                 failures.Add(name);
             }
         }
