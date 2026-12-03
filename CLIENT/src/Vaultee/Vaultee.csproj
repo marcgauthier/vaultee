@@ -18,8 +18,14 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Vaultee.BrowserProtocol\Vaultee.BrowserProtocol.csproj" />
     <ProjectReference Include="..\Vaultee.Core\Vaultee.Core.csproj" />
     <EmbeddedResource Include="..\..\..\images\vaultee.jpg" LogicalName="Vaultee.vaultee.jpg" />
+    <AssemblyMetadata Include="BrowserDevelopmentChromeId" Value="$(VaulteeBrowserChromeExtensionId)" Condition="'$(VaulteeBrowserDevelopmentHost)' == 'true' And '$(VaulteeBrowserChromeExtensionId)' != ''" />
+    <AssemblyMetadata Include="BrowserDevelopmentEdgeId" Value="$(VaulteeBrowserEdgeExtensionId)" Condition="'$(VaulteeBrowserDevelopmentHost)' == 'true' And '$(VaulteeBrowserEdgeExtensionId)' != ''" />
+    <!-- Phase 4 release signing supplies the store IDs; until then normal integration fail-closes. -->
+    <AssemblyMetadata Include="BrowserProductionChromeId" Value="$(VaulteeBrowserProductionChromeId)" Condition="'$(VaulteeBrowserProductionChromeId)' != ''" />
+    <AssemblyMetadata Include="BrowserProductionEdgeId" Value="$(VaulteeBrowserProductionEdgeId)" Condition="'$(VaulteeBrowserProductionEdgeId)' != ''" />
   </ItemGroup>
 
 </Project>

@@ -18,8 +18,8 @@ Requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dot
 
 | Architecture | File | Direct Download | SHA-256 |
 | --- | --- | --- | --- |
-| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net10-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-x64.exe) | `D36F68B2F3C2413DF8CEB87095C66604D5E3228F23B27EFB4A3F8BE0BEAC67F0` |
-| **Windows ARM64** | `Vaultee-net10-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-arm64.exe) | `70C0162A5C44D0102050430A21620F52D6B72B4EC1DDF895E1B86B4F9FE24F7F` |
+| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net10-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-x64.exe) | `BC10EDA4E9850B09582601BBD891C492117B32BF0CEBFB43CE5109B309BCF315` |
+| **Windows ARM64** | `Vaultee-net10-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-arm64.exe) | `75ACFE6621706C8F373037F4D4E27CF6AB7EE55DC7CC8F219CB19A323747A1B9` |
 
 ### .NET 8 (Compatibility)
 
@@ -27,8 +27,10 @@ Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotn
 
 | Architecture | File | Direct Download | SHA-256 |
 | --- | --- | --- | --- |
-| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net8-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-x64.exe) | `1AAFDA01C61456CA4C916C6B7BED120AA7FCC07C37235291ACF068977D22B38B` |
-| **Windows ARM64** | `Vaultee-net8-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-arm64.exe) | `CAF0C34B4E241D1BDA0DB2922D1AA425367C294D3D9DFF828C31DBE95188B3AE` |
+| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net8-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-x64.exe) | `F0965D5F967F2273FAC28EF6DE036F950C76BF5330C96CAC2D5BAFBEF5F4F942` |
+| **Windows ARM64** | `Vaultee-net8-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-arm64.exe) | `9A303517CDB1BBA9DD81D4302481F9D47335BB30865D399D3D5CAE79E2D29B6E` |
+
+Published binaries built 2026-12-03 00:00 UTC from this commit via `build.bat --all` (unsigned; signing remains pending per TODO.md). Hashes above match exactly these files.
 
 ---
 

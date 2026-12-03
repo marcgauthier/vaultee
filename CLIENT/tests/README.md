@@ -135,6 +135,26 @@ These cases require Windows DPAPI and dedicated test smart cards with available 
 
 Set VAULTEE_TEST_HARDWARE=1, VAULTEE_TEST_FILTER=hardware/, VAULTEE_TEST_CARD_ENC_THUMBPRINT and VAULTEE_TEST_CARD_SIGN_THUMBPRINT. Optionally set VAULTEE_TEST_CARD_RECOVERY_THUMBPRINT. Keep the primary card inserted in its USB reader. The reseal case verifies that changing preferences cannot replace the enrolled card. Once hardware testing is opted in, missing configuration is a failure rather than a silent software-key substitution.
 
+## Cross-profile DPAPI isolation (native and QEMU)
+
+Two drivers prove that one Windows profile cannot open another profile's copied vault file, with an authorized-export import as the positive control. Probes live in the `xprofile/` Windows test group and skip without `VAULTEE_XPROFILE_ROLE`; shared run-as helpers live in `CLIENT/tests/xprofile/RunAs.ps1`.
+
+Native (same machine, two local profiles; requires elevation plus TPM 2.0):
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File CLIENT/tests/xprofile/Test-CrossProfileIsolation.ps1
+~~~
+
+The driver creates disposable users, runs `xprofile/setup-vault` as A (real TPM enrollment, one record, portable export), copies A's vault directory into B's profile, runs `xprofile/negative-open` as B (must fail with `DPAPI unprotection failed`, Win32 `-2146893813`/`0x8009000B` `NTE_BAD_KEY_STATE`), then wipes B and runs `xprofile/positive-import` as B (fresh TPM enrollment plus authorized import must succeed). Users, profiles, and staging are removed afterwards; `-KeepUsers` preserves them for inspection.
+
+QEMU (separate Windows 11 machine; requires the `C:\temp\vaultee-vm` scaffold with ISO, plus elevation):
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File CLIENT/tests/xprofile/Start-VmCrossProfileTest.ps1
+~~~
+
+The orchestrator re-runs the native leg for host vault artifacts, boots the guest (unattended install on first run), and drives guest tasks over a host-only HTTP channel: runtime install, guest users, DPAPI probe as guest A, copied-vault refusal as guest A and guest B, and TPM-absent confirmation. The guest has no TPM (QEMU needs an external `swtpm`, which has no native Windows build), so in-guest vault enrollment and the guest-side import control stay out of scope until then; the native leg covers the authorized-import control on real hardware.
+
 ## Manual acceptance that automation cannot certify here
 
 Use fresh test vaults and record each result as pass/fail/pending:
@@ -217,3 +237,17 @@ The `UiCoverageTests` suite (36 tests) covers menu wiring and dialog behaviors t
 Confirmations and error dialogs use internal test hooks (`MainForm.ConfirmHandler`, `FirstRunForm.ErrorHandler`, `VaultImportDialogs.ConfirmMessage`) that default to the production `MessageBox` calls; production behavior is unchanged. Native file pickers, the print dialog itself, browser launching, single-instance mutex handling, and the install/uninstall UI flows remain manual acceptance: they need real user interaction or machine state that automation cannot drive.
 
 The .NET 8 and .NET 10 targets each built with zero warnings or errors, passed all 131 Core tests, and produced a single Windows x64 executable. Both targets passed the public-certificate loader test, including rejection of a private-key bundle. The signing script selected and reported the requested target in simulated signing runs. The .NET 8 interactive Windows rerun passed 105 tests with three opt-in skips after a clipboard expiry timeout in the first run. The .NET 10 unattended Windows run passed 62 tests with 46 skips.
+
+## Browser desktop authorization and combined integration
+
+The `browser-authorize/` Windows cases exercise the inactive selected-login authorizer with synthetic certificates and records. They require explicit confirmation even with a cached PIN, prompt on each access when caching is disabled, consume declined handles, reject stale records and lock/revocation races, and preserve persistent wrong-PIN lockout across fresh selection contexts. Run with `VAULTEE_TEST_FILTER=browser-authorize/`. Seven cases passed on each .NET target. The default Windows regression runner passed 135, skipped 108 and failed zero on each target after this addition. Skipped physical hardware and interactive tests retain their separate acceptance requirements.
+
+The test executable also accepts `--browser-desktop-fixture <development extension ID> <loopback HTTPS origin>`. This is a test-only entry point, requiring an unelevated interactive Windows session. It creates a disposable signed vault, automatically approves a synthetic browser pairing, then serves authenticated status and three lookup/selection sessions through the actual desktop coordinator. It verifies unchanged vault bytes after selection and cancellation. It uses software test certificates and a separate software channel identity; the production application contains no automatic approval or hardware bypass from this fixture.
+
+Use the [standard-user Native Messaging test](../../BROWSER-EXTENSION/tests/Test-StatusNativeMessaging.ps1) with `-DesktopLookup` to drive the complete extension, relay, pipe, desktop coordinator and account popup. Chrome 159.0.8154.33 and Edge 158.0.4370.45 passed on Windows 11 x64 with both .NET 8 and .NET 10. It selects the second of two accounts, receives the review-gate response, cancels on popup close and same-origin reload, and verifies that no website fields, events or metadata changed. The test accepts a per-run synthetic TLS SPKI pin in an isolated profile. It does not alter system trust, bypass real hardware acceptance, or enable credential release. See the browser README for build and isolated-runner options.
+The `browser-approval/` group adds ten interactive Windows cases for the prepared capture-protected fill approval form. Run with `VAULTEE_TEST_WINDOWS_INTERACTIVE=1` and `VAULTEE_TEST_FILTER=browser-approval/`. It verifies exact origin/profile details, visible escaping of Unicode formatting characters, capture exclusion after handle recreation, explicit Allow, default Enter cancellation, refusal of a hidden owner, connection/session cancellation, a deterministic two-minute deadline, cancellation immediately after clicking Allow, input validation and approval before record PIN entry. No secret form was captured as an image. Browser commands remain disconnected from the dialog and selected-login authorizer.
+
+All ten cases first passed for both targets through a temporary source-linked `Vaultee.Windows.Tests` harness referencing the current product, the shared assertion source, and `WorkflowTests`, `UiWorkflowTests` and `BrowserFillApprovalTests`. The shared Windows project temporarily had unrelated compiler errors while concurrent installer-test edits referenced helpers that had not yet arrived. Those edits were preserved. After the installer helpers arrived, the regular Windows test project also passed all ten dialog cases on each target with the interactive/filter environment values above. The .NET 10 run retained the existing `-p:WarningsNotAsErrors=SYSLIB0057` exception for the local `XProfileTests.cs` warning. These filtered UI results are not a full-solution or full-regression pass after the concurrent installer changes.
+
+The `browser-delivery/` Windows group adds fourteen cases for the prepared single-frame ciphertext handoff. Use `VAULTEE_TEST_FILTER=browser-delivery/` with the Windows runner on each target. It checks live cancellation scopes, one-slot/one-writer bounds, lock and connection invalidation, delayed parent cancellation notification, context failure, lock during admission, in-flight cancellation without blocking the session gate, partial-prefix behavior, fatal write errors, Finished-frame rejection, deterministic write timeout and stale record seals. The handoff is not connected to a credential command. All fourteen passed per target; the .NET 10 run retained the existing local certificate-constructor warning exception. The protocol runner passed 51 cases per target after adding four prepared-frame ownership/framing cases. These tests do not claim OS-buffered bytes can be recalled or replace physical-hardware and independent-review acceptance.
+Following the ciphertext handoff addition, both Release solution builds passed. Core regression passed 206 with one opt-in TPM skip per target. The default Windows runner passed 153 with 118 skips per target. Neither suite reported failures. The existing .NET 10 Windows warning exception for local certificate-constructor test code remained command-line scoped. Chrome 159.0.8154.33/.NET 8 and Edge 158.0.4370.45/.NET 10 passed the browser Web Crypto/origin/form fixtures after the sender refactor. These results keep physical hardware, full interactive acceptance and independent review separate from automated component verification.

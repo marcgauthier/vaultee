@@ -13,11 +13,14 @@ namespace Vaultee.Windows.Tests;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (args is ["--browser-desktop-fixture", var extensionId, var origin])
+            return BrowserDesktopFixture.RunAsync(extensionId, origin).GetAwaiter().GetResult();
+        if (args.Length != 0) return 2;
         if (Environment.GetEnvironmentVariable("VAULTEE_TEST_WINDOWS_INTERACTIVE") == "1")
         {
             SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
@@ -26,6 +29,7 @@ internal static class Program
         // All suites use synthetic non-hardware certificates; hardware enforcement itself is unit-tested in Core.
         CertificateSelector.AllowNonHardwareKeysForTests = true;
         WorkflowTests.Register();
+        XProfileTests.Register();
         PkiReminderTests.Register();
         RecoveryTransferTests.Register();
         UiWorkflowTests.Register();
@@ -34,6 +38,16 @@ internal static class Program
         TpmJourneyTests.Register();
         DeploymentAndIdleTests.Register();
         SecurityControlsTests.Register();
+        BrowserPairingSessionTests.Register();
+        BrowserLoginSelectionTests.Register();
+        BrowserLoginAuthorizationTests.Register();
+        BrowserFillApprovalTests.Register();
+        BrowserSecretDeliveryTests.Register();
+        BrowserFillDispatcherTests.Register();
+        BrowserUiDispatcherTests.Register();
+        BrowserIntegrationServiceTests.Register();
+        BrowserPhase3Tests.Register();
+        BrowserHostInstallerTests.Register();
         PolicyGateTests.Register();
         TestRunner.Add("windows/dpapi-protect-roundtrip", DpapiRoundtrip);
         TestRunner.Add("windows/session-lock-cancels-operation", SessionCancellation);

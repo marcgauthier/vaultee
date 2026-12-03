@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>$(VaulteeTargetFramework)</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Vaultee.BrowserProtocol\Vaultee.BrowserProtocol.csproj" />
+    <EmbeddedResource Include="..\..\..\BROWSER-EXTENSION\tests\origin-vectors.json" LogicalName="origin-vectors.json" />
+  </ItemGroup>
+</Project>

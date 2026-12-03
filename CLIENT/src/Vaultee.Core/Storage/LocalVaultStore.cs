@@ -453,4 +453,14 @@ public sealed class LocalVaultStore
             Save(candidate);
         }
     }
+
+    // Keep the existing store-then-session publication lock order. A caller may
+    // revalidate an already encrypted response against this verified snapshot
+    // and admit it under the session gate before a concurrent save can commit.
+    // The callback must be synchronous and must not wait for UI or browser I/O.
+    public T WithVerifiedSnapshot<T>(Func<LocalVaultSnapshot, T> use)
+    {
+        ArgumentNullException.ThrowIfNull(use);
+        lock (gate) return use(Load());
+    }
 }

@@ -20,6 +20,8 @@ PasswordReuseReportTests.Register();
 VaultMergeTests.Register();
 CsvImportTests.Register();
 PinLockoutTests.Register();
+BrowserPairingStoreTests.Register();
+BrowserDesktopIdentityTests.Register();
 PqTests.Register();
 TagNamesTests.Register();
 PolicyTests.Register();

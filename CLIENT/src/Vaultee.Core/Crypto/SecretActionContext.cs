@@ -17,6 +17,15 @@ public sealed class SecretActionContext : IDisposable
         Current.Value = this;
     }
     public static void Check() => Current.Value?.token.ThrowIfCancellationRequested();
+    internal static CancellationToken RequireGuardedSession()
+    {
+        var context = Current.Value;
+        if (context?.publish is null || !context.token.CanBeCanceled)
+            throw new InvalidOperationException("An active session publication guard is required.");
+        context.token.ThrowIfCancellationRequested();
+        return context.token;
+    }
+
     internal static void Commit(Action publication)
     {
         Check();

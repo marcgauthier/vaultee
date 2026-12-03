@@ -26,8 +26,8 @@ public sealed class SettingsForm : Form
         };
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 235));
         grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-        grid.RowCount = 10;
-        for (int row = 0; row < 10; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.RowCount = 11;
+        for (int row = 0; row < 11; row++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         Controls.Add(grid);
         FormAppearance.Heading(this, "Certificates & preferences", "Choose your vault certificates and how Vaultee locks.");
         var certificates = controller.AvailableCertificates();
@@ -129,23 +129,50 @@ public sealed class SettingsForm : Form
         };
         grid.Controls.Add(new Label { Text = "Show password timeout (seconds)", AutoSize = true });
         grid.Controls.Add(reveal);
+        bool machineLaunch = LoginHelper.IsMachineLaunchAtLogin();
         var launch = new CheckBox
         {
-            Text = "Launch at Windows login",
-            Checked = controller.Settings.LaunchAtLogin,
+            Text = machineLaunch
+                ? "Launch at Windows login (enabled for all users by the administrator)"
+                : "Launch at Windows login",
+            Checked = machineLaunch || controller.Settings.LaunchAtLogin,
+            Enabled = !machineLaunch,
             AutoSize = true
         };
         grid.Controls.Add(launch, 0, 8);
         grid.SetColumnSpan(launch, 2);
+        bool machineBrowserDisabled = BrowserIntegrationPolicy.IsDisabledByMachinePolicy;
+        var browserEnabled = new CheckBox
+        {
+            Name = "BrowserIntegrationEnabled",
+            Text = machineBrowserDisabled
+                ? "Enable browser integration (disabled for all users by the administrator)"
+                : "Enable browser integration (optional, off by default)",
+            Checked = !machineBrowserDisabled && controller.Settings.BrowserIntegrationEnabled,
+            Enabled = !machineBrowserDisabled,
+            AutoSize = true
+        };
+        grid.Controls.Add(browserEnabled, 0, 9);
+        grid.SetColumnSpan(browserEnabled, 2);
         var save = new Button
         {
             Text = "Save",
             AutoSize = true
         };
         var actions = FormAppearance.Actions();
+        {
+            var browser = new Button { Text = "Browser integration", AutoSize = true };
+            browser.Click += (_, _) =>
+            {
+                if (SessionSecurity.IsLocked) return;
+                using var dialog = new BrowserPairingForm(controller);
+                dialog.ShowDialog(this);
+            };
+            actions.Controls.Add(browser);
+        }
         actions.Controls.Add(new Button { Text = "Cancel", DialogResult = DialogResult.Cancel });
         actions.Controls.Add(save);
-        grid.Controls.Add(actions, 0, 9);
+        grid.Controls.Add(actions, 0, 10);
         grid.SetColumnSpan(actions, 2);
         void NotifyError(string message)
         {
@@ -177,10 +204,13 @@ public sealed class SettingsForm : Form
             controller.Settings.IdleLockMinutes = (int)idle.Value;
             controller.Settings.PasswordMaxAgeDays = (int)maxAge.Value;
             controller.Settings.PasswordRevealSeconds = (int)reveal.Value;
+            if (!machineBrowserDisabled)
+                controller.Settings.BrowserIntegrationEnabled = browserEnabled.Checked;
             controller.ReloadCertificates();
-            if (launch.Checked != controller.Settings.LaunchAtLogin)
+            if (!machineLaunch && launch.Checked != controller.Settings.LaunchAtLogin)
                 setLaunchAtLogin(launch.Checked);
-            controller.Settings.LaunchAtLogin = launch.Checked;
+            if (!machineLaunch)
+                controller.Settings.LaunchAtLogin = launch.Checked;
             controller.SaveSettings();
             DialogResult = DialogResult.OK;
             Close();

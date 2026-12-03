@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Vaultee synthetic status lab",
+  "version": "0.1.0",
+  "description": "Development fixture for one synthetic authenticated status request.",
+  "permissions": ["nativeMessaging", "activeTab", "scripting", "contextMenus"],
+  "incognito": "not_allowed",
+  "action": { "default_title": "Vaultee development tools" },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+L" },
+      "description": "Fill login on this website (same checks as the toolbar button)"
+    },
+    "generate-password": { "description": "Generate a password on this website" },
+    "save-login": { "description": "Save this login in Vaultee" },
+    "update-login": { "description": "Update the saved password from this page" }
+  },
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_ui": { "page": "lab.html", "open_in_tab": true },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'" }
+}

@@ -13,6 +13,9 @@ public sealed class AppSettings
     public int IdleLockMinutes { get; set; } = 5;
     public int PasswordMaxAgeDays { get; set; } = 30;
     public int PasswordRevealSeconds { get; set; } = 15;
+    // Optional local browser integration. Default off; restrictive machine
+    // policy always wins (see BrowserIntegrationPolicy).
+    public bool BrowserIntegrationEnabled { get; set; }
     public int EffectiveIdleLockMinutes() => Math.Clamp(IdleLockMinutes, 1, 120);
 
     public int EffectivePinCacheMinutes() => Math.Clamp(PinCacheMinutes, 0, 120);

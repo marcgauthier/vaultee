@@ -12,10 +12,11 @@ internal sealed class RecoveryCertificateUnavailableException() : InvalidOperati
 internal sealed class RevocationCheckPendingException() : InvalidOperationException(
     "Certificate revocation check in progress. Try again when it finishes.");
 
-public sealed class AppController : IDisposable
+public sealed partial class AppController : IDisposable
 {
     public string AppDirectory { get; }
     public AppSettings Settings { get; }
+    internal BrowserIntegrationService BrowserService { get; }
     public LocalVaultStore Store { get; }
     public PinLockoutStore PinLockout { get; }
     private readonly Func<EnterprisePolicy> policyProvider;
@@ -87,6 +88,7 @@ public sealed class AppController : IDisposable
         PinLockout = new PinLockoutStore(Path.Combine(directory, "pin-lockout.dat"), protector, clock);
         PqSeeds = new PqSeedStore(Path.Combine(directory, "pq-seed.dat"), protector);
         backups = new BackupStatusStore(directory, protector);
+        BrowserService = new BrowserIntegrationService(this);
         Policy = this.policyProvider();
         ApplyPolicyRestrictions();
         SessionSecurity.ClearingSecrets += pins.Clear;
@@ -884,7 +886,7 @@ public sealed class AppController : IDisposable
 
     private SecretRecord OpenAuthorizedRecord(LocalVaultSnapshot vault, CredentialFile record, SecretBuffer master,
         SecretOperationLease.Lease lease, CancellationToken cacheSession = default, SecretBuffer? exportCardKey = null,
-        bool requireTypedPin = false)
+        bool requireTypedPin = false, Action? afterPinAuthorization = null)
     {
         string vaultId = vault.Identity.VaultId;
         PinLockout.RequireNotLocked(vaultId, record.RecordId);
@@ -907,6 +909,7 @@ public sealed class AppController : IDisposable
         {
             SecretActionContext.Check();
             using var typed = PinPrompt?.Invoke(record.Metadata.Name) ?? throw new OperationCanceledException();
+            afterPinAuthorization?.Invoke();
             PinLockout.RequireNotLocked(vaultId, record.RecordId);
             try
             {
@@ -1020,7 +1023,7 @@ public sealed class AppController : IDisposable
         }
     }
 
-    public void StageSave(SecretInput input)
+    public void StageSave(SecretInput input, string? expectedRecordSeal = null)
     {
         try
         {
@@ -1034,6 +1037,9 @@ public sealed class AppController : IDisposable
                 if (CertificateSelector.SigningKeyIdForRsa(sign) != v.Identity.SigningKeyId || v.RevokedKeys.Contains(v.Identity.SigningKeyId))
                     throw new InvalidOperationException("Select the active non-revoked signing certificate.");
                 var old = v.Records.SingleOrDefault(r => r.RecordId == input.RecordId);
+                if (expectedRecordSeal is not null && (old is null ||
+                    !string.Equals(LocalVaultStore.CopyHash(old), expectedRecordSeal, StringComparison.Ordinal)))
+                    throw new InvalidOperationException("The selected browser login changed. Look up the site again.");
                 input.RecordVersion = checked((old?.RecordVersion ?? 0) + 1);
                 if (string.IsNullOrEmpty(input.RecordId))
                     input.RecordId = Guid.NewGuid().ToString("N");
@@ -2098,6 +2104,7 @@ public sealed class AppController : IDisposable
             revocationByThumbprint.Clear();
         }
         pins.Dispose();
+        BrowserService.Dispose();
         EncCert?.Dispose();
         SignCert?.Dispose();
         RecoveryCert?.Dispose();

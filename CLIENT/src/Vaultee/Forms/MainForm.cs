@@ -70,6 +70,7 @@ public sealed class MainForm : Form
         }
         search.AccessibleName = "Search vault";
         SessionSecurity.Locked += OnLocked;
+        SessionSecurity.Unlocked += OnUnlocked;
         tray.DoubleClick += (_, _) => RestoreFromTray();
         var trayMenu = new ContextMenuStrip();
         trayToggle = (ToolStripMenuItem)trayMenu.Items.Add("Hide", null, (_, _) =>
@@ -201,6 +202,7 @@ public sealed class MainForm : Form
             controller.RefreshPolicy();
             using var settings = new SettingsForm(controller);
             settings.ShowDialog(this);
+            controller.BrowserService.Refresh(this);
         });
         if (!controller.RequiresHardwareEnrollment)
         {
@@ -545,6 +547,7 @@ public sealed class MainForm : Form
                 Run(() => CheckPasswordAgeAlert());
                 ageCheckTimer.Start();
             }
+            controller.BrowserService.Refresh(this);
         };
     }
 
@@ -720,6 +723,17 @@ public sealed class MainForm : Form
         {
             HideToTray();
         }
+    }
+
+    private void OnUnlocked(object? sender, EventArgs e)
+    {
+        if (IsDisposed || Disposing) return;
+        if (InvokeRequired)
+        {
+            try { BeginInvoke(new Action(() => controller.BrowserService.Refresh(this))); } catch { }
+            return;
+        }
+        controller.BrowserService.Refresh(this);
     }
 
     private void ApplyLockedPresentation()
@@ -1402,6 +1416,7 @@ public sealed class MainForm : Form
         if (disposing)
         {
             SessionSecurity.Locked -= OnLocked;
+            SessionSecurity.Unlocked -= OnUnlocked;
             ageCheckTimer.Stop();
             ageCheckTimer.Dispose();
             pkiReminderTimer.Stop();

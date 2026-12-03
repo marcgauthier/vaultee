@@ -1,0 +1,94 @@
+name: CI
+
+# Unattended verification only: builds, unit suites on both runtimes, and
+# headless browser fixtures. Interactive desktop, headed UX, physical
+# hardware, and release signing stay local/manual by design; untrusted CI
+# never receives release keys or store credentials.
+on:
+  push:
+  pull_request:
+
+jobs:
+  dotnet:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [net8.0, net10.0]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Build solution
+        shell: pwsh
+        run: >
+          dotnet build CLIENT/Vaultee.sln -c Release --nologo
+          -p:VaulteeTargetFramework=${{ matrix.target }}
+          -p:WarningsNotAsErrors=SYSLIB0057
+      - name: Protocol tests
+        shell: pwsh
+        run: >
+          dotnet run --project CLIENT/tests/Vaultee.BrowserProtocol.Tests
+          -c Release --no-build -p:VaulteeTargetFramework=${{ matrix.target }}
+      - name: Core tests
+        shell: pwsh
+        run: >
+          dotnet run --project CLIENT/tests/Vaultee.Core.Tests
+          -c Release --no-build -p:VaulteeTargetFramework=${{ matrix.target }}
+      - name: Windows tests (unattended)
+        shell: pwsh
+        run: >
+          dotnet run --project CLIENT/tests/Vaultee.Windows.Tests
+          -c Release --no-build -p:VaulteeTargetFramework=${{ matrix.target }}
+          -p:WarningsNotAsErrors=SYSLIB0057
+
+  browser-fixtures:
+    runs-on: windows-latest
+    needs: dotnet
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - browser: chrome.exe
+            target: net8.0
+          - browser: msedge.exe
+            target: net10.0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Locate browser
+        id: browser
+        shell: pwsh
+        run: |
+          $found = Get-Command "${{ matrix.browser }}" -ErrorAction SilentlyContinue
+          if (-not $found) {
+            $found = Get-ChildItem 'C:\Program Files*\*\*\*${{ matrix.browser }}' -ErrorAction SilentlyContinue | Select-Object -First 1
+          }
+          if (-not $found) { throw "Browser not found: ${{ matrix.browser }}" }
+          $path = if ($found.Source) { $found.Source } else { $found.FullName }
+          "path=$path" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+      - name: WebCrypto and codec fixtures
+        shell: pwsh
+        run: >
+          & BROWSER-EXTENSION/tests/Test-StatusWebCrypto.ps1
+          -BrowserPath '${{ steps.browser.outputs.path }}'
+          -Target '${{ matrix.target }}'
+      - name: Login and generation fixtures
+        shell: pwsh
+        run: >
+          & BROWSER-EXTENSION/tests/Test-LoginFixture.ps1
+          -BrowserPath '${{ steps.browser.outputs.path }}'
+          -Target '${{ matrix.target }}'
+      - name: Two-phase return fixture
+        shell: pwsh
+        run: >
+          & BROWSER-EXTENSION/tests/Test-TwoPhaseReturn.ps1
+          -BrowserPath '${{ steps.browser.outputs.path }}'
+          -Target '${{ matrix.target }}'

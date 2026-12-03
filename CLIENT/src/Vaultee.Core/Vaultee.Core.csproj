@@ -11,7 +11,7 @@
     <RootNamespace>Vaultee.Core</RootNamespace>
   </PropertyGroup>
 
-<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/PasswordReuseReport.cs;Storage/PinLockoutStore.cs;Storage/PqSeedStore.cs;Storage/TagNames.cs;Storage/VaultTransfer.cs;Storage/VaultTransferPortable.cs;Storage/VaultMerge.cs;Storage/CsvImport.cs" /></ItemGroup>
+<ItemGroup><Compile Remove="Sync/**/*.cs;Storage/**/*.cs" /><Compile Include="Storage/AppSettings.cs;Storage/BrowserDesktopIdentity.cs;Storage/BrowserPairingStore.cs;Storage/CredentialStore.cs;Storage/CredentialSigner.cs;Storage/LocalVaultStore.cs;Storage/PasswordAgeReport.cs;Storage/PasswordReuseReport.cs;Storage/PinLockoutStore.cs;Storage/PqSeedStore.cs;Storage/TagNames.cs;Storage/VaultTransfer.cs;Storage/VaultTransferPortable.cs;Storage/VaultMerge.cs;Storage/CsvImport.cs" /></ItemGroup>
   <!-- Post-quantum signatures on .NET 8 only; .NET 10 uses the inbox MLDsa API. See AGENTS.md exception. -->
   <ItemGroup Condition="'$(VaulteeTargetFramework)' == 'net8.0'">
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.15" />

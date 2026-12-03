@@ -16,6 +16,7 @@ public enum PinDialogMode
 public sealed class PinDialog : SecretForm
 {
     private readonly CancellationToken _lifetime;
+    private readonly CancellationToken _session;
     private readonly bool _duringUnlock;
     private readonly bool _vaultPin;
     private readonly SecurePinField _pin;
@@ -32,7 +33,8 @@ public sealed class PinDialog : SecretForm
     {
         _vaultPin = vaultPin;
         _duringUnlock = unlockAttempt.HasValue;
-        _lifetime = unlockAttempt ?? SessionSecurity.OperationToken;
+        _session = _duringUnlock ? default : SessionSecurity.OperationToken;
+        _lifetime = unlockAttempt ?? BrowserDialogScope.GetLifetime();
         string pinName = vaultPin ? "Vault PIN" : "Record PIN";
         FormAppearance.Initialize(this);
         _pin = new SecurePinField(_lifetime) { Dock = DockStyle.Fill, AccessibleName = pinName };
@@ -151,7 +153,7 @@ public sealed class PinDialog : SecretForm
         }
         if (DialogResult == DialogResult.OK && (_duringUnlock
                 ? SessionSecurity.TryRunDuringUnlock(_lifetime, Transfer)
-                : SessionSecurity.TryRunWhileCurrent(_lifetime, Transfer)))
+                : SessionSecurity.TryRunWhileCurrent(_session, () => { if (!_lifetime.IsCancellationRequested) Transfer(); })) && result is not null)
             return result;
         ClearSecretControls();
         return null;

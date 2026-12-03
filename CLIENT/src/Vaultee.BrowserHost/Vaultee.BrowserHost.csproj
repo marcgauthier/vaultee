@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>$(VaulteeTargetFramework)-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <PublishSingleFile>true</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Vaultee.BrowserProtocol\Vaultee.BrowserProtocol.csproj" />
+    <AssemblyMetadata Include="ChromeExtensionId" Value="$(VaulteeBrowserChromeExtensionId)" />
+    <AssemblyMetadata Include="EdgeExtensionId" Value="$(VaulteeBrowserEdgeExtensionId)" />
+    <AssemblyMetadata Include="DevelopmentHost" Value="true" Condition="'$(VaulteeBrowserDevelopmentHost)' == 'true'" />
+  </ItemGroup>
+  <Target Name="ValidateBrowserHostMode" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(VaulteeBrowserDevelopmentHost)' != '' and '$(VaulteeBrowserDevelopmentHost)' != 'true' and '$(VaulteeBrowserDevelopmentHost)' != 'false'"
+           Text="VaulteeBrowserDevelopmentHost must be true or false." />
+  </Target>
+</Project>

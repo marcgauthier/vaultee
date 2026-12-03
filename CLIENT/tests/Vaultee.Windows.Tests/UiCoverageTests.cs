@@ -60,7 +60,7 @@ internal static class UiCoverageTests
         TestRunner.Add("deployment/report-path-validation", ReportPathValidation);
         TestRunner.Add("deployment/export-filename-shape", ExportFileName);
         TestRunner.Add("deployment/portable-export-filename-shape", PortableExportFileName);
-        TestRunner.Add("deployment/self-removal-command-escapes-percent", SelfRemovalCommandEscapes);
+        TestRunner.Add("deployment/self-removal-command-waits-and-quotes", SelfRemovalCommandEscapes);
         TestRunner.Add("program/argument-parsing", ArgumentParsing);
     }
 
@@ -1052,11 +1052,15 @@ internal static class UiCoverageTests
     private static void SelfRemovalCommandEscapes()
     {
         Assert.Equal(
-            "timeout /t 2 /nobreak >nul & del /f /q \"C:\\Users\\alice\\App\\Vaultee.exe\" & rmdir \"C:\\Users\\alice\\App\" 2>nul",
-            UserInstaller.SelfRemovalCommand("C:\\Users\\alice\\App\\Vaultee.exe", "C:\\Users\\alice\\App"));
+            "Wait-Process -Id 1234 -Timeout 300 -ErrorAction SilentlyContinue; " +
+            "for ($i = 0; $i -lt 10; $i++) { try { Remove-Item -LiteralPath 'C:\\Users\\alice\\App\\Vaultee.exe' -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 } }; " +
+            "if ((Test-Path -LiteralPath 'C:\\Users\\alice\\App') -and @(Get-ChildItem -LiteralPath 'C:\\Users\\alice\\App' -Force).Count -eq 0) { Remove-Item -LiteralPath 'C:\\Users\\alice\\App' -Force }",
+            UserInstaller.SelfRemovalCommand("C:\\Users\\alice\\App\\Vaultee.exe", "C:\\Users\\alice\\App", 1234));
         Assert.Equal(
-            "timeout /t 2 /nobreak >nul & del /f /q \"C:\\Users\\%%PATH%%\\App\\Vaultee.exe\" & rmdir \"C:\\Users\\%%PATH%%\\App\" 2>nul",
-            UserInstaller.SelfRemovalCommand("C:\\Users\\%PATH%\\App\\Vaultee.exe", "C:\\Users\\%PATH%\\App"));
+            "Wait-Process -Id 7 -Timeout 300 -ErrorAction SilentlyContinue; " +
+            "for ($i = 0; $i -lt 10; $i++) { try { Remove-Item -LiteralPath 'C:\\Users\\O''Brien\\App\\Vaultee.exe' -Force -ErrorAction Stop; break } catch { Start-Sleep -Seconds 1 } }; " +
+            "if ((Test-Path -LiteralPath 'C:\\Users\\O''Brien\\App') -and @(Get-ChildItem -LiteralPath 'C:\\Users\\O''Brien\\App' -Force).Count -eq 0) { Remove-Item -LiteralPath 'C:\\Users\\O''Brien\\App' -Force }",
+            UserInstaller.SelfRemovalCommand("C:\\Users\\O'Brien\\App\\Vaultee.exe", "C:\\Users\\O'Brien\\App", 7));
     }
 
     private static void ArgumentParsing()

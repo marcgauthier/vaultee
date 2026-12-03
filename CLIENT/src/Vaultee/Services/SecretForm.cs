@@ -5,7 +5,7 @@ namespace Vaultee.Services;
 public class SecretForm : Form
 {
     private CancellationTokenRegistration _registration;
-    internal virtual CancellationToken DialogLifetime => SessionSecurity.OperationToken;
+    internal virtual CancellationToken DialogLifetime => BrowserDialogScope.GetLifetime();
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);

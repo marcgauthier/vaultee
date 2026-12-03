@@ -11,7 +11,7 @@ Vaultee is a standalone Windows password and secure-note vault with builds for .
 - Install the Desktop Runtime that matches your Vaultee build from [DOWNLOAD.md](DOWNLOAD.md). [Download .NET 8](https://dotnet.microsoft.com/download/dotnet/8.0) · [Download .NET 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - A supported PKI card and USB reader, or TPM 2.0 with the Windows Platform Crypto Provider
 
-Run the downloaded executable directly or use `/install` from a regular terminal under your own Windows account. Vaultee supports both launch methods and `/uninstall` with standard-user privileges. Installation writes to your profile and current-user registry. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
+Run the downloaded executable directly from your own Windows account, or install it for all users: right-click `Vaultee.exe`, choose **Run as administrator**, and run with `/install`. Installation requires administrator privileges and writes to Program Files, the machine Start Menu, and machine registry; each user's vault data stays in their own profile. Your administrator may need to install the matching .NET Desktop Runtime or smart-card software and drivers separately.
 
 ### Command-Line Options
 Run `Vaultee.exe` with any of the following optional arguments:
@@ -19,11 +19,13 @@ Run `Vaultee.exe` with any of the following optional arguments:
 | Argument | What it does |
 | --- | --- |
 | *(none)* | Starts Vaultee. If a vault already exists, starts locked and opens the **Login** window so you can confirm your certificates. |
-| `/install` (or `--install`) | Installs Vaultee for the current Windows user (no administrator privileges required) into `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut, registers Vaultee in Windows **Installed Apps**, and asks whether Vaultee should start automatically with Windows. Existing vault data in `%LOCALAPPDATA%\Vaultee` is preserved. |
-| `/uninstall` (or `--uninstall`) | Removes the per-user installation, Start Menu shortcut, startup entry, and Installed Apps entry. Your encrypted vault data in `%LOCALAPPDATA%\Vaultee` is **not** deleted. |
+| `/install` (or `--install`) | Installs Vaultee for all users (administrator privileges required; refuses to run otherwise) into `C:\Program Files\Vaultee\Vaultee.exe`, creates a Start Menu shortcut, registers Vaultee in Windows **Installed Apps**, and offers automatic start with Windows, removal of a previous per-user install, and Controlled Folder Access protection for your vault folder. Vault data stays per user under `%LOCALAPPDATA%\Vaultee` and is preserved. |
+| `/uninstall` (or `--uninstall`) | Removes the machine-wide installation, Start Menu shortcut, startup entry, Installed Apps entry, and Vaultee's Controlled Folder Access entries, plus any legacy per-user install remnants. Encrypted vault data in user profiles is **not** deleted. |
 | `--tray` | Starts Vaultee locked and hidden in the Windows system tray. The **Login** window appears the first time you show Vaultee from the tray. |
 
-The Vaultee executable includes the blue-and-white **V** shield used by its Start Menu shortcut. To refresh an existing shortcut, close Vaultee and run the updated executable with `/install`.
+The Vaultee executable includes the blue-and-white **V** shield used by its Start Menu shortcut. To refresh an existing shortcut, close Vaultee and run the updated executable with `/install` as administrator.
+
+If Controlled Folder Access protection is selected, the installer adds your vault folder to Defender's protected folders, allowlists the installed executable, and turns enforcement on when it is currently off (enforcement applies machine-wide, not just to Vaultee). The per-user Installed Apps entry from a previous per-user install may remain listed until Windows refreshes it.
 
 ---
 
@@ -334,7 +336,7 @@ Opens this manual in your default web browser (`https://github.com/marcgauthier/
 
 | Path | Purpose |
 | --- | --- |
-| `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe` | Installed single-file application (when installed via `/install`). |
+| `C:\Program Files\Vaultee\Vaultee.exe` | Installed single-file application (when installed via `/install` as administrator). |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt` | Active DPAPI-protected local vault file. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.previous` | Automatic previous snapshot retained on atomic saves. |
 | `%LOCALAPPDATA%\Vaultee\vault.vlt.before-import-*` | Encrypted pre-import backup created automatically before any vault import replaces the active vault. |
@@ -431,6 +433,26 @@ Version 3 extends the version 1 standard envelope and version 4 extends the vers
 ### Architecture & Validation Reference
 Vaultee's solution is split into `Vaultee.Core` (cryptography, signing, single-file storage, transfer framing, and reporting) and `Vaultee` (Windows Forms UI, session/tray lifecycle, and controller orchestration). For automated controller, UI, smart-card, and manual validation details, see the [test coverage and execution guide](../CLIENT/tests/README.md).
 
+### Browser integration development
+
+Settings shows **Browser integration** and an opt-in checkbox (off by default; a machine administrator can force it off for all users). The dialog pairs a test Chrome or Edge profile and verifies encrypted status. The setup uses an unelevated Windows session and a separate TPM signing identity. If the dialog opens successfully, choose **Create pairing code**, enter the one-time code in the development extension, compare the desktop fingerprint, and approve the browser on both sides. The desktop label is for recognizing the profile later. The dialog also shows native-host registration and service status, and offers one-shot status, cancellation, per-browser revocation, revoke-all, and trust reset. Closing or locking Vaultee cancels the pending operation. Normal builds list no authorized store extension yet, so pairing and listening stay unavailable outside development builds until store release. [Development setup](../BROWSER-EXTENSION/README.md)
+
+On the loopback HTTPS login fixture, the development extension's toolbar button (or its Ctrl+Shift+L shortcut) tests a one-shot fill with synthetic values. On other eligible HTTPS login pages, a paired profile requests matching account metadata and shows account choices in an extension-owned popup. An unpaired profile opens the development settings. Closing the popup before choosing cancels; after a valid choice, approve in Vaultee Desktop, then return to the website and click Vaultee again within 30 seconds to complete. Tab switches, navigation, or timeouts cancel. [Browser fixture setup](../BROWSER-EXTENSION/README.md)
+
+The development desktop's **Listen for browser** button accepts authenticated status or a metadata lookup followed by one account selection on the same connection. Select an account within 60 seconds. The desktop validates the selection, waits for the encrypted completion acknowledgment, and reports that credential release is disabled pending independent security review. No actual password is opened or filled by this development account workflow.
+
+Controller tests also exercise a prepared fill-authorization method using synthetic records and PINs. That method has no browser-command route and adds no currently available password-fill feature.
+
+A prepared desktop fill-approval dialog shows the claimed website and paired profile, with Cancel selected initially. It closes on session lock, cancellation or a two-minute timeout and requires Vaultee to be in the foreground. This dialog is currently exercised by tests and is not reachable from the browser extension.
+
+Development also includes a tested encrypted delivery handoff with lock/cancellation checks and a bounded write deadline. It remains disconnected from browser credential commands; selecting an account still reports that independent review is required.
+
+Password generation, saving new logins, and updating changed passwords are implemented behind the same review gate and are not yet reachable from any browser: the desktop authorizers, per-user host installer (Settings dialog, no elevation), and reproducible extension packages exist and are tested, but the product channel opts into no Phase 3 command until independent protocol and release-path reviews pass. The extension offers Generate, Save, and Update actions only through explicit context-menu or keyboard gestures with consent UI; there is no automatic submit detection or background capture. Portable mode keeps integration disabled. Firefox is refused until its identifier encoding is reviewed. To remove the browser component, disable integration in Settings, revoke browsers or reset trust in the browser dialog, choose Remove browser component there, and remove the extension itself through each browser's own extension UI; the vault and retry state are preserved. Reinstalling requires pairing again. [Review package](BROWSER-REVIEW-PACKAGE.md)
+
+A generated password lives only in memory until it is filled or saved: if the browser closes first, generate again rather than expecting recovery. If a save or update reports failure after the website already changed, the vault keeps its previous snapshot; re-enter or re-capture the new password explicitly and retry — Vaultee never blindly repeats a write. Browser activity never delays the desktop inactivity lock; approve desktop prompts promptly or the request cancels and must be started over. In managed environments the administrator can disable integration or require hardware channel identity for all users.
+
+Compatibility: desktop and relay builds exist for Windows 10/11 on x64 and ARM64 with .NET 8 and .NET 10, but execution is currently proven only on Windows 11 x64; the extension is tested against real Chrome and Edge releases only. Firefox and Brave are unsupported and refused; private windows, iframes, HTTP pages, and closed shadow roots never fill. Protocol version 1 only — unknown versions reject rather than downgrade.
+
 ## 10. Enterprise Administrative Policies
 
 An organization can manage Vaultee through the Windows Registry without a separate application build. Policies live under `HKLM\SOFTWARE\Policies\Vaultee` (machine, highest priority) and `HKCU\SOFTWARE\Policies\Vaultee` (user). Each value resolves individually per setting: a machine value wins over the user value, otherwise the user's own preference in `%LOCALAPPDATA%\Vaultee\local-settings.json` applies, otherwise the built-in default. An absent, mistyped, or out-of-range value means Not Configured and falls through to the next layer. Vaultee loads policies at startup before opening any vault, re-reads them on unlock and before exports and imports, and applies registry changes without restart.
@@ -452,3 +474,5 @@ Phase 1 enforced settings:
 - `MinExportPassphraseLength` (0–128): floor for new portable-export passwords, never below the built-in 12. Opening archives created earlier is unaffected.
 
 The server, synchronization, TLS, offline-access, secure-desktop, plaintext/bulk-export, and attachment values are parsed but not enforced yet: Vaultee currently has no server, updater, secure desktop, plaintext/bulk export, or attachment surface. HKCU policy values are not a security boundary against software running as the same user; requirements that must hold against the user belong in HKLM. See [SECURITY.md](SECURITY.md) for the policy trust model.
+
+Browser integration policies (read directly from HKLM, 64-bit view; a future update may move them onto this engine): `DisableBrowserIntegration` (nonzero DWORD disables integration for all users; the Settings checkbox shows the forced state) and `RequireHardwareBrowserIdentity` (absent or nonzero requires a TPM channel identity; explicit `0` permits a labeled software channel identity for test machines only and never authorizes software vault keys). Deployment needs no administrator rights: the per-user relay installs under `%LOCALAPPDATA%\Programs\Vaultee`, registers `HKCU\...\NativeMessagingHosts\com.vaultee.browser`, and never enables itself — each user still opts in and pairs explicitly. Managed browsers may block user-level native hosts (Edge `NativeMessagingUserLevelHosts`); Vaultee reports that as policy-blocked guidance rather than working around it. Approve releases by signed publisher and version; never pre-authorize peers or distribute pairing secrets.

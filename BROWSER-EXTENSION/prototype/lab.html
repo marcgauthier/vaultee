@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Vaultee synthetic status lab</title>
+  <script defer src="lab.js"></script>
+</head>
+<body>
+  <h1>Vaultee synthetic status lab</h1>
+  <p>Run the status listener with these public values. Keep this tab open until the exchange finishes.</p>
+  <label>Extension ID <input id="extension" readonly size="40"></label>
+  <label>Profile ID <input id="profile" readonly size="28"></label>
+  <label>Browser public point <input id="public" readonly size="90"></label>
+  <form id="status-form">
+    <label id="manual-pin">Synthetic desktop public pin <input id="pin" autocomplete="off" maxlength="87" size="90" required></label>
+    <button id="status" disabled>Check status</button>
+  </form>
+  <form id="pair-form" hidden>
+    <label>Desktop pairing code <input id="code" type="password" autocomplete="off" maxlength="40" required></label>
+    <button>Request pairing</button>
+  </form>
+  <section id="confirm" hidden>
+    <p>Compare this fingerprint with the value shown in the trusted desktop dialog.</p>
+    <output id="fingerprint"></output>
+    <button id="approve">Confirm desktop</button>
+    <button id="decline">Cancel pairing</button>
+  </section>
+  <button id="reset" hidden>Forget desktop pairing</button>
+  <output id="result" aria-live="polite">Generating synthetic identity…</output>
+</body>
+</html>

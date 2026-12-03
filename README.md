@@ -28,9 +28,9 @@ Saves flush a unique temporary file on the same volume before atomic replacement
 
 ## Start and transfer
 
-Run Vaultee from your normal Windows account. Both portable use and `/install` work with standard-user privileges. Install the matching .NET Desktop Runtime and any required smart-card middleware or drivers separately.
+Run Vaultee from your normal Windows account. Portable use works with standard-user privileges; `/install` requires administrator privileges. Install the matching .NET Desktop Runtime and any required smart-card middleware or drivers separately.
 
-1. Open the downloaded executable directly, or run `Vaultee.exe /install` from a regular terminal to install it for your Windows account. The installer places the app in `%LOCALAPPDATA%\Programs\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers to start Vaultee at sign-in. Vault data lives in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
+1. Open the downloaded executable directly, or run `Vaultee.exe /install` as administrator to install it for all users. The installer places the app in `C:\Program Files\Vaultee\Vaultee.exe`, creates a Start Menu shortcut and Installed Apps entry, and offers sign-in startup, legacy per-user install removal, and Controlled Folder Access vault protection. Vault data stays per user in `%LOCALAPPDATA%\Vaultee` and is preserved by `/uninstall`.
 2. Select encryption and signing certificates, then choose **Create vault** or **Import vault**. New-vault setup tests card decryption and signing. Store the displayed recovery phrase safely.
 3. On later launches, unlock with the vault's enrolled signing key. If it is lost, the local recovery procedure uses your current phrase and an encryption or recovery card. Add passwords or secure notes from **Items**. All saves and deletes work locally.
 4. Choose **File → Export encrypted vault…** to create a portable `.vaultee` snapshot for transfer or backup. TPM-backed vaults without a recovery card can use **File → Export portable vault (TPM)…** instead, protected by a generated export code or your own password; handle that file as a full secret copy (see the security levels).
@@ -65,6 +65,14 @@ Lost-card recovery is implemented, and the local vault uses current-user Windows
 Detailed test coverage, group filters, hardware configuration and manual acceptance steps are in [tests/README.md](CLIENT/tests/README.md).
 
 See the [download page](docs/DOWNLOAD.md), [user manual & format reference](docs/MANUAL.md), [security architecture](docs/SECURITY.md), [security controls](docs/CONTROLS.md), and [deployment](CLIENT/deployment/README.md).
+
+Optional local browser integration (Chrome/Edge, off by default, no credential release until independent review) is described in [browser integration status](docs/BROWSER-INTEGRATION.md), the [browser protocol](docs/BROWSER-PROTOCOL.md), the [browser threat model](docs/BROWSER-THREAT-MODEL.md), and the [independent-review package](docs/BROWSER-REVIEW-PACKAGE.md). For development, `run.bat` (unelevated) launches a disposable browser profile with the unpacked prototype extension, the dev relay and registration, and the dev desktop build; see [browser extension lab](BROWSER-EXTENSION/README.md).
+
+## Security architecture
+
+![Vaultee security architecture: offline vault, hardware-bound record encryption with dual signatures, session guard with DPAPI profile isolation, and the optional browser channel](images/vaultee-security.png)
+
+Hardware-bound record encryption, session locking, per-profile isolation, and the opt-in browser channel. See [security architecture](docs/SECURITY.md) for details, residual risks, and the threat model.
 
 ## Reporting a bug or a security vulnerability
 
