@@ -38,7 +38,54 @@ internal static class VaultFlows
             AppDriver.Launch();
             Thread.Sleep(1000);
         }
+        DismissStrayDialogs();
         EnsureUnlocked();
+    }
+
+    // Closes dialogs a failed test abandoned so failures cannot cascade.
+    // Only touches top-level windows owned by the test application:
+    // recovery sheets via Close, everything else via Escape.
+    public static void DismissStrayDialogs()
+    {
+        int? pid = AppDriver.TrackedId;
+        if (pid is null)
+            return;
+        for (int round = 0; round < 8; round++)
+        {
+            AutomationElement? stray = null;
+            foreach (AutomationElement window in UiQuery.FindAllAppWindows(pid.Value))
+            {
+                try
+                {
+                    string name = window.Current.Name ?? "";
+                    if (name is "Vaultee" or "Vaultee — Login" or "Vaultee — create or import a local vault")
+                        continue;
+                    stray = window;
+                    break;
+                }
+                catch (ElementNotAvailableException)
+                {
+                }
+            }
+            if (stray is null)
+                return;
+            try
+            {
+                string name = stray.Current.Name ?? "";
+                if (name is "Vault recovery sheet" or "Portable export code")
+                    UiQuery.ClickButton(stray, "Close", TimeSpan.FromSeconds(5));
+                else
+                {
+                    try { stray.SetFocus(); } catch (ElementNotAvailableException) { return; }
+                    Thread.Sleep(150);
+                    NativeInput.Key(NativeInput.VK_ESCAPE);
+                }
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+            Thread.Sleep(400);
+        }
     }
 
     // Leaves the app unlocked with the main window visible, starting

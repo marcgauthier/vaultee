@@ -249,6 +249,25 @@ internal static class UiQuery
             new PropertyCondition(AutomationElement.ControlTypeProperty, type));
     }
 
+    public static IReadOnlyList<AutomationElement> FindAllAppWindows(int pid)
+    {
+        var found = Desktop.FindAll(TreeScope.Descendants,
+            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Window));
+        var list = new List<AutomationElement>();
+        foreach (AutomationElement element in found)
+        {
+            try
+            {
+                if (element.Current.ProcessId == pid)
+                    list.Add(element);
+            }
+            catch (ElementNotAvailableException)
+            {
+            }
+        }
+        return list;
+    }
+
     // Opens a menu path with real clicks: File -> "Add password". Every
     // level is resolved as a VISIBLE menu item desktop-wide after really
     // clicking its parent: real dropdowns are popups, and the static tree

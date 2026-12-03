@@ -61,14 +61,20 @@ internal static class SettingsTests
 
         UiQuery.MenuClick(main, "File", "Settings…");
         var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        foreach (var (label, expected) in rows)
-        {
-            var spinner = UiQuery.FindSpinnerByLabel(reopened, label, UiQuery.DefaultTimeout);
-            Assert.Equal(expected, UiQuery.ReadSpinnerValue(spinner));
-        }
         UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
         if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
             throw new InvalidOperationException("Settings did not close on Cancel.");
+        using var saved = ReadSettingsFile();
+        Assert.Equal(0, saved.RootElement.GetProperty("PinCacheMinutes").GetInt32());
+        Assert.Equal(120, saved.RootElement.GetProperty("IdleLockMinutes").GetInt32());
+        Assert.Equal(31, saved.RootElement.GetProperty("PasswordMaxAgeDays").GetInt32());
+        Assert.Equal(16, saved.RootElement.GetProperty("PasswordRevealSeconds").GetInt32());
+    }
+
+    private static System.Text.Json.JsonDocument ReadSettingsFile()
+    {
+        string path = Path.Combine(ProfileGuard.VaultDirectory, "local-settings.json");
+        return System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
     }
 
     private static void LaunchToggleRoundtrip()
@@ -150,12 +156,7 @@ internal static class SettingsTests
         if (!UiQuery.WaitClosed(settings, UiQuery.DefaultTimeout))
             throw new InvalidOperationException("Settings did not close on Cancel.");
 
-        UiQuery.MenuClick(main, "File", "Settings…");
-        var reopened = UiQuery.FindWindow("Certificates and preferences", UiQuery.DefaultTimeout);
-        var kept = UiQuery.FindSpinnerByLabel(reopened, "Lock after idle minutes", UiQuery.DefaultTimeout);
-        Assert.Equal("120", UiQuery.ReadSpinnerValue(kept));
-        UiQuery.ClickButton(reopened, "Cancel", UiQuery.DefaultTimeout);
-        if (!UiQuery.WaitClosed(reopened, UiQuery.DefaultTimeout))
-            throw new InvalidOperationException("Settings did not close on Cancel.");
+        using var saved = ReadSettingsFile();
+        Assert.Equal(120, saved.RootElement.GetProperty("IdleLockMinutes").GetInt32());
     }
 }

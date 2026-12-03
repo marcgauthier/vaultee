@@ -170,6 +170,21 @@ internal static class AppDriver
 
     public static bool IsRunning => tracked is not null && !tracked.HasExited;
 
+    public static int? TrackedId
+    {
+        get
+        {
+            try
+            {
+                return tracked is not null && !tracked.HasExited ? tracked.Id : null;
+            }
+            catch (InvalidOperationException)
+            {
+                return null;
+            }
+        }
+    }
+
     public static AutomationElement WaitForWindow(string title, TimeSpan timeout)
     {
         return UiQuery.FindWindow(title, timeout);
