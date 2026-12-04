@@ -42,7 +42,7 @@ internal static class RecordTests
         var dialog = UiQuery.FindWindow("Add password", Step);
         UiQuery.TypeInto(dialog, "Name", E2EContext.RecordNameA, Step);
         UiQuery.TypeInto(dialog, "App/URL", "https://bank.e2e.example", Step);
-        UiQuery.TypeInto(dialog, "Username", "e2e.user", Step);
+        UiQuery.TypeInto(dialog, "Username", E2EContext.Username, Step);
         UiQuery.TypeInto(dialog, "Password", E2EContext.StrongPassword, Step);
         UiQuery.TypeInto(dialog, "Notes", "E2E note line one.", Step);
         UiQuery.TypeInto(dialog, "Tags", "e2e, bank", Step);
@@ -126,7 +126,7 @@ internal static class RecordTests
         UiQuery.MenuClick(main, "Items", "Add secure note");
         var dialog = UiQuery.FindWindow("Add secure note", Step);
         UiQuery.TypeInto(dialog, "Title", E2EContext.NoteName, Step);
-        UiQuery.TypeInto(dialog, "Content", "E2E secret note body.", Step);
+        UiQuery.TypeInto(dialog, "Content", E2EContext.NoteBody, Step);
         UiQuery.TypeInto(dialog, "Tags", "e2e", Step);
         UiQuery.ClickButton(dialog, "OK", Step);
         var pin = UiQuery.FindWindow("Set record pin", Step);
@@ -330,7 +330,7 @@ internal static class RecordTests
         var view = UiQuery.FindWindow("View password", Step);
         UiQuery.ClickButton(view, "Copy", Step);
         Thread.Sleep(500);
-        Assert.Equal(E2EContext.StrongPassword, ReadClipboardText());
+        Assert.True(E2EContext.StrongPassword == ReadClipboardText(), "Copied password differs.");
         System.Windows.Forms.Clipboard.Clear();
         UiQuery.ClickUntilClosed(view, "Close", Step);
     }

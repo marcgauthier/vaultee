@@ -57,6 +57,7 @@ internal static class PortableTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after code import.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after code import.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     private static void ExportPassword()
@@ -97,6 +98,7 @@ internal static class PortableTests
         Thread.Sleep(1000);
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after password import.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     private static void PasswordMismatchRejected()

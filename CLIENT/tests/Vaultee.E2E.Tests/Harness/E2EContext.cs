@@ -5,36 +5,32 @@ namespace Vaultee.E2E.Tests.Harness;
 // logged. Registration order is execution order.
 internal static class E2EContext
 {
-    // Fixed synthetic 6-digit PINs. Deliberately non-sequential.
-    public const string VaultPin = "482913";
-    public const string WrongPin = "111114";
-    public const string RecordPinA = "293847";
-    public const string RecordPinB = "519203";
-    public const string RecordPinC = "774081";
-    public const string RecordPinNew = "902356";
+    // Synthetic PINs vary by run and remain distinct across roles.
+    public static readonly string VaultPin = ScenarioData.Pin("VaultPin");
+    public static readonly string WrongPin = ScenarioData.Pin("WrongPin");
+    public static readonly string RecordPinA = ScenarioData.Pin("RecordPinA");
+    public static readonly string RecordPinB = ScenarioData.Pin("RecordPinB");
+    public static readonly string RecordPinC = ScenarioData.Pin("RecordPinC");
+    public static readonly string RecordPinNew = ScenarioData.Pin("RecordPinNew");
 
-    public const string RecordNameA = "E2E Bank";
-    public const string RecordNameB = "E2E Mail";
-    public const string NoteName = "E2E Note";
+    public static readonly string RecordNameA = "E2E Bank " + ScenarioData.Token("RecordNameA");
+    public static readonly string RecordNameB = "E2E Mail " + ScenarioData.Token("RecordNameB");
+    public static readonly string NoteName = "E2E Note " + ScenarioData.Token("NoteName");
     // Secure notes are listed under the constant metadata name; the typed
     // title is stored as the secret.
     public const string NoteListName = "Secure note";
 
-    // Current per-record PINs, updated by the change-PIN scenario.
-    public static readonly Dictionary<string, string> RecordPins = new(StringComparer.Ordinal)
-    {
-        [RecordNameA] = RecordPinA,
-        [RecordNameB] = RecordPinB,
-        [NoteListName] = RecordPinC,
-        [LockoutName] = LockoutPin,
-    };
-    public const string StrongPassword = "E2e-Str0ng!Passw0rd-42xQ";
-    public const string ExportPassword = "E2e-Export-Passw0rd-9z";
-    public const string CsvBatchPin = "603142";
-    public const string CsvName1 = "E2E CsvShop";
-    public const string CsvName2 = "E2E CsvForum";
-    public const string LockoutName = "E2E Lockout";
-    public const string LockoutPin = "714026";
+
+    public static readonly string StrongPassword = "Q7!a-" + ScenarioData.Token("StrongPassword") + "-mR9#";
+    public static readonly string ExportPassword = "Q7!a-" + ScenarioData.Token("ExportPassword") + "-mR9#";
+    public static readonly string CsvBatchPin = ScenarioData.Pin("CsvBatchPin");
+    public static readonly string CsvName1 = "E2E CsvShop " + ScenarioData.Token("CsvName1");
+    public static readonly string CsvName2 = "E2E CsvForum " + ScenarioData.Token("CsvName2");
+    public static readonly string LockoutName = "E2E Lockout " + ScenarioData.Token("LockoutName");
+    public static readonly string LockoutPin = ScenarioData.Pin("LockoutPin");
+
+    public static readonly string Username = "user-" + ScenarioData.Token("username");
+    public static readonly string NoteBody = "Synthetic note café 日本語 " + ScenarioData.Token("note-body");
 
     // Captured from the recovery sheet during enrollment.
     public static string RecoveryPhrase = "";
@@ -56,6 +52,16 @@ internal static class E2EContext
     public static string ReportFile => Path.Combine(TempRoot, "e2e-deployment-report.json");
     public static string PortableCode = "";
 
+    // Declare routing after all generated names/PINs to avoid static initialization races.
+    // Updated by the change-PIN scenario.
+    public static readonly Dictionary<string, string> RecordPins = new(StringComparer.Ordinal)
+    {
+        [RecordNameA] = RecordPinA,
+        [RecordNameB] = RecordPinB,
+        [NoteListName] = RecordPinC,
+        [LockoutName] = LockoutPin,
+    };
+
     public static void InitTemp()
     {
         TempRoot = Path.Combine(Path.GetTempPath(), "vaultee-e2e-" + Guid.NewGuid().ToString("N"));
@@ -71,7 +77,7 @@ internal static class E2EContext
         }
         catch
         {
-            Console.WriteLine($"WARNING: could not delete E2E temp dir {TempRoot}; delete it by hand.");
+            throw new IOException("E2E temporary fixture cleanup failed.");
         }
     }
 }

@@ -65,6 +65,7 @@ internal static class ExportImportTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after import.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after import.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     private static void InvalidPhraseRejected()

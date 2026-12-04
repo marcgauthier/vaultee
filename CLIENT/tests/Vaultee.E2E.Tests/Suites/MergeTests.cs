@@ -107,7 +107,7 @@ internal static class MergeTests
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(6));
         Thread.Sleep(1000);
         // Keep-both keeps the incoming name, so two identical rows exist.
-        Assert.Equal(2, CountListItems(VaultFlows.MainWindow(), "E2E Bank"));
+        Assert.Equal(2, CountListItems(VaultFlows.MainWindow(), E2EContext.RecordNameA));
 
         // Remove one copy so later suites see a known vault.
         var relive = VaultFlows.MainWindow();
@@ -115,7 +115,7 @@ internal static class MergeTests
         UiQuery.MenuClick(relive, "Items", "Delete");
         VaultFlows.AnswerMessage("Delete", "Yes");
         Thread.Sleep(500);
-        Assert.Equal(1, CountListItems(VaultFlows.MainWindow(), "E2E Bank"));
+        Assert.Equal(1, CountListItems(VaultFlows.MainWindow(), E2EContext.RecordNameA));
     }
 
     private static void PreviewCancel()

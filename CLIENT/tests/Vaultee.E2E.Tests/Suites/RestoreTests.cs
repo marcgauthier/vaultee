@@ -69,6 +69,7 @@ internal static class RestoreTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after restore.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after restore.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     // Exports the vault's actual signing certificate, located by the

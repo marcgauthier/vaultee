@@ -16,6 +16,7 @@ public static class PortableExportTests
 {
     public static void Register()
     {
+        TestRunner.Add("portable/randomized-roundtrips-and-rejection", RandomizedRoundtrips);
         TestRunner.Add("portable/code-roundtrip-opens-records", CodeRoundtrip);
         TestRunner.Add("portable/password-roundtrip-and-wrong-secret", PasswordRoundtrip);
         TestRunner.Add("portable/peek-reports-version-and-kind", PeekKind);
@@ -26,6 +27,82 @@ public static class PortableExportTests
         TestRunner.Add("portable/export-fails-closed-without-unwrap-key", UnwrappableFails);
         TestRunner.Add("portable/payload-keeps-records-verbatim", PayloadVerbatim);
         TestRunner.Add("portable/empty-vault-roundtrip", EmptyVault);
+    }
+
+    private static void RandomizedRoundtrips()
+    {
+        string? configured = Environment.GetEnvironmentVariable("VAULTEE_E2E_SEED");
+        int seed = configured is null ? RandomNumberGenerator.GetInt32(int.MaxValue)
+            : int.Parse(configured, System.Globalization.CultureInfo.InvariantCulture);
+        string mode = Environment.GetEnvironmentVariable("VAULTEE_E2E_MODE") ?? "full";
+        if (mode is not ("full" or "extended")) throw new InvalidOperationException("Unknown VAULTEE_E2E_MODE.");
+        var random = new Random(seed);
+        Console.WriteLine($"Randomized portable campaign seed={seed}, mode={mode}");
+        int rounds = mode == "extended" ? 10 : 1;
+        for (int round = 0; round < rounds; round++)
+        foreach (int count in new[] { 0, 1, random.Next(3, 9) })
+        foreach (var kind in new[] { ExportSecretKind.GeneratedCode, ExportSecretKind.UserPassword })
+        {
+            using var f = new Fixture();
+            var records = new List<CredentialFile>();
+            var expected = new List<(string Password, string Pin)>();
+            for (int i = 0; i < count; i++)
+            {
+                string password = "Q7! café 日本語\n" + random.NextInt64().ToString("x");
+                string pin = random.Next(100000, 1000000).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                expected.Add((password, pin));
+                records.Add(f.SealRecord("entry-" + i + "-" + random.NextInt64().ToString("x"), password, pin));
+            }
+            using var secret = kind == ExportSecretKind.GeneratedCode ? VaultTransfer.GenerateExportCode()
+                : SecretBuffer.FromText("Q7!" + random.NextInt64().ToString("x") + "café-Z9");
+            string file = f.PathName("random.vaultee");
+            VaultTransfer.ExportPortable(file, f.Snapshot(records.ToArray()), f.Enc, f.Sign, null,
+                f.OpenPrivate, secret, kind);
+            using (var archive = VaultTransfer.ReadPortable(file, secret, f.Sign))
+            {
+                Assert.Equal(count, archive.Snapshot.Records.Count);
+                for (int i = 0; i < count; i++)
+                {
+                    var record = archive.Snapshot.Records.Single(r => r.RecordId == records[i].RecordId);
+                    Assert.True(CredentialStore.InnerToJson(record).AsSpan().SequenceEqual(CredentialStore.InnerToJson(records[i])),
+                        "Roundtrip changed sealed record bytes.");
+                    Assert.True(f.OpenPassword(archive, record, expected[i].Pin) == expected[i].Password,
+                        "Randomized record contents differ.");
+                    string wrongPin = expected[i].Pin == "000000" ? "999999" : "000000";
+                    Assert.Throws<VaultPinException>(() => f.OpenPassword(archive, record, wrongPin));
+                }
+            }
+            using var wrong = SecretBuffer.FromText("Definitely-not-the-export-secret");
+            Assert.Throws<CryptographicException>(() => VaultTransfer.ReadPortable(file, wrong, f.Sign));
+            Reject(() => { using var ignored = VaultTransfer.ReadPortable(file, secret, f.Stranger); });
+            byte[] original = File.ReadAllBytes(file);
+            foreach (string mutation in new[] { "empty", "truncate", "flip", "append", "version" })
+            {
+                byte[] damaged = (byte[])original.Clone();
+                switch (mutation)
+                {
+                    case "empty": damaged = []; break;
+                    case "truncate": Array.Resize(ref damaged, random.Next(1, damaged.Length)); break;
+                    case "flip": damaged[random.Next(16, damaged.Length)] ^= 1; break;
+                    case "append": Array.Resize(ref damaged, damaged.Length + 1); break;
+                    case "version": damaged[15] = (byte)'9'; break;
+                }
+                string bad = f.PathName(mutation + ".vaultee");
+                File.WriteAllBytes(bad, damaged);
+                Reject(() => { using var ignored = VaultTransfer.ReadPortable(bad, secret, f.Sign); });
+                Assert.True(File.ReadAllBytes(file).AsSpan().SequenceEqual(original), "Rejected input changed the source archive.");
+            }
+            using var reopened = VaultTransfer.ReadPortable(file, secret, f.Sign);
+            Assert.Equal(count, reopened.Snapshot.Records.Count);
+        }
+    }
+
+    private static void Reject(Action action)
+    {
+        try { action(); }
+        catch (Exception ex) when (ex is CryptographicException or InvalidDataException or VaultFormatException or EndOfStreamException)
+        { return; }
+        throw new TestFailureException("Invalid archive was accepted.");
     }
 
     private sealed class Fixture : IDisposable

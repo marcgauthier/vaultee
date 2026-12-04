@@ -13,6 +13,7 @@ QrTests.Register();
 LocalVaultTests.Register();
 MalformedArchiveTests.Register();
 PortableExportTests.Register();
+RandomizedValidationTests.Register();
 OwnershipTests.Register();
 PasswordAgeReportTests.Register();
 PasswordHealthTests.Register();

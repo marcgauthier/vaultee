@@ -22,7 +22,7 @@ internal static class ClipboardTests
         VaultFlows.SelectListItem(main, E2EContext.RecordNameA);
         UiQuery.MenuClick(main, "Items", "Copy username");
         Thread.Sleep(500);
-        Assert.Equal("e2e.user", ReadClipboard());
+        Assert.Equal(E2EContext.Username, ReadClipboard());
     }
 
     private static void CopyPassword()
@@ -34,7 +34,7 @@ internal static class ClipboardTests
         var pin = UiQuery.FindWindow("Record PIN required", Step);
         VaultFlows.TypeAccessPin(pin, E2EContext.RecordPins[E2EContext.RecordNameA]);
         Thread.Sleep(500);
-        Assert.Equal(E2EContext.StrongPassword, ReadClipboard());
+        Assert.True(E2EContext.StrongPassword == ReadClipboard(), "Copied password differs.");
         System.Windows.Forms.Clipboard.Clear();
     }
 
@@ -47,7 +47,7 @@ internal static class ClipboardTests
         var pin = UiQuery.FindWindow("Record PIN required", Step);
         VaultFlows.TypeAccessPin(pin, E2EContext.RecordPins[E2EContext.NoteListName]);
         Thread.Sleep(500);
-        Assert.Equal("E2E secret note body.", ReadClipboard());
+        Assert.True(E2EContext.NoteBody == ReadClipboard(), "Copied note differs.");
         System.Windows.Forms.Clipboard.Clear();
     }
 

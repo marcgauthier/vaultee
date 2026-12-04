@@ -6,8 +6,21 @@ namespace Vaultee.E2E.Tests;
 internal static class Program
 {
     [STAThread]
-    private static int Main()
+    private static int Main(string[] args)
     {
+        if (args.SequenceEqual(new[] { "--check-data" }))
+        {
+            var pins = new[] { E2EContext.VaultPin, E2EContext.WrongPin, E2EContext.RecordPinA,
+                E2EContext.RecordPinB, E2EContext.RecordPinC, E2EContext.RecordPinNew,
+                E2EContext.CsvBatchPin, E2EContext.LockoutPin };
+            Assert.True(pins.Distinct().Count() == pins.Length, "Fixture PIN roles collide.");
+            Assert.True(pins.All(p => p.Length == 6 && p.All(c => c is >= '0' and <= '9')), "Fixture PIN format is invalid.");
+            Assert.True(E2EContext.RecordPins.Count == 4, "Fixture record routing is incomplete.");
+            Assert.True(ScenarioData.Token("repeat") == ScenarioData.Token("repeat"), "Named streams are unstable.");
+            Assert.True(ScenarioData.Token("one") != ScenarioData.Token("two"), "Named streams collide.");
+            Console.WriteLine($"PASS fixture data checks (seed={ScenarioData.Seed}). No desktop or vault accessed.");
+            return 0;
+        }
         if (Environment.GetEnvironmentVariable("VAULTEE_E2E") != "1")
         {
             Console.WriteLine("Real-input E2E suite. It types and clicks for real: run only on a");
@@ -53,6 +66,7 @@ internal static class Program
         catch (Exception ex)
         {
             Console.WriteLine($"FAIL preflight: {ex.Message}");
+            E2EContext.CleanupTemp();
             return 1;
         }
 
@@ -69,6 +83,7 @@ internal static class Program
             SettingsTests.Register();
             PolicyTests.Register();
             RecordTests.Register();
+            ValidationTests.Register();
             SearchGroupTests.Register();
             ClipboardTests.Register();
             PinTests.Register();
@@ -76,6 +91,7 @@ internal static class Program
             ReportTests.Register();
             ExportImportTests.Register();
             PortableTests.Register();
+            TransferFailureTests.Register();
             CsvTests.Register();
             MergeTests.Register();
             RotateTests.Register();
@@ -87,16 +103,18 @@ internal static class Program
         }
         finally
         {
-            AppDriver.Stop();
             try
             {
-                ProfileGuard.Restore();
+                try { AppDriver.Stop(); }
+                finally { ProfileGuard.Restore(); }
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                Console.WriteLine($"CRITICAL: {ex.Message}");
+                Console.WriteLine("CRITICAL: E2E profile restoration failed; inspect the backup before using Vaultee.");
+                Environment.ExitCode = 1;
+                throw;
             }
-            E2EContext.CleanupTemp();
+            finally { E2EContext.CleanupTemp(); }
         }
     }
 }

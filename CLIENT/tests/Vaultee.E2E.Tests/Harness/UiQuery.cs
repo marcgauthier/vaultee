@@ -6,7 +6,7 @@ namespace Vaultee.E2E.Tests.Harness;
 // UI Automation element discovery plus real-input actions. UIA is used only
 // to FIND controls and read non-secret labels; every click and keystroke
 // goes through NativeInput so the application receives genuine user input.
-// Failure dumps never include control values, which may hold secrets.
+// Failure dumps include control types only: labels may also hold secrets.
 internal static class UiQuery
 {
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
@@ -524,7 +524,7 @@ internal static class UiQuery
     {
         var dump = new StringBuilder();
         dump.Append(message);
-        dump.AppendLine(" Control tree (names only, no values):");
+        dump.AppendLine(" Control types (labels and values redacted):");
         Dump(context, dump, 0);
         return new InvalidOperationException(dump.ToString());
     }
@@ -535,9 +535,6 @@ internal static class UiQuery
             return;
         try
         {
-            string name = element.Current.Name ?? "";
-            if (name.Length > 80)
-                name = name[..80];
             string type = "?";
             try
             {
@@ -546,7 +543,7 @@ internal static class UiQuery
             catch (ElementNotAvailableException)
             {
             }
-            dump.Append(' ', depth * 2).Append(type).Append(" '").Append(name).AppendLine("'");
+            dump.Append(' ', depth * 2).AppendLine(type);
             var children = element.FindAll(TreeScope.Children, Condition.TrueCondition);
             int count = 0;
             foreach (AutomationElement child in children)

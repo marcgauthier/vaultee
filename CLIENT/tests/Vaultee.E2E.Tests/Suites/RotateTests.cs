@@ -35,6 +35,7 @@ internal static class RotateTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after rotation.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after rotation.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     private static void RenewEncryption()
@@ -48,6 +49,7 @@ internal static class RotateTests
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after renewal.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after renewal.");
+        TransferAssertions.ContentsSurviveRestart();
     }
 
     private static void RotateCancelKeepsPhrase()

@@ -249,6 +249,44 @@ dotnet run --project CLIENT/tests/Vaultee.E2E.Tests -c Release --no-build
 Remove-Item Env:VAULTEE_E2E
 ```
 
-`VAULTEE_TEST_FILTER=<substring>` selects scenarios; add `-p:VaulteeTargetFramework=net10.0` for the .NET 10 target. For install coverage, run elevated with `VAULTEE_E2E_INSTALL=1` after `build.bat` produced `build\Vaultee.exe`. Never run this suite on a machine with a real vault or while using the machine: it types, clicks, replaces the clipboard, and locks the session. It stays out of CI by design (CI has no interactive TPM desktop).
+`VAULTEE_TEST_FILTER=<substring>` selects scenarios; add `-p:VaulteeTargetFramework=net10.0` for the .NET 10 target. Filtered E2E runs now replay every preceding scenario as explicitly labelled setup to reconstruct the legacy shared fixture. They stop at the first failure. Filtering a late scenario can therefore take almost as long as a full run; scenarios are not yet isolated fixtures. For install coverage, run elevated with `VAULTEE_E2E_INSTALL=1` after `build.bat` produced `build\Vaultee.exe`. Never run this suite on a machine with a real vault or while using the machine: it types, clicks, and replaces the clipboard. It stays out of CI by design (CI has no interactive TPM desktop).
+
+### Randomized regression additions
+
+Default runs generate a fresh synthetic-data seed. Set `VAULTEE_E2E_SEED` to a signed 32-bit integer to reproduce fixture inputs. Named E2E data streams are independent of selection order. Seeds reconstruct synthetic inputs only; application keys, recovery phrases, encryption randomness and generated export codes still use production cryptographic randomness. Never use these fixtures as real credentials.
+
+The E2E runner prints a path to a sanitized JSON report in the temporary directory. Reports include seed, runtime, case IDs, setup/test role, timing, outcomes and exception types; they omit exception text and credential values. `complete` is false on skips or failures. A zero exit code alone does not certify complete coverage. UI control dumps redact both names and values. Profile restoration and fixture-directory cleanup failures fail the process.
+
+Check data initialization without interacting with a desktop, certificate store or vault:
+
+~~~powershell
+$env:VAULTEE_E2E_SEED = '20261203'
+dotnet run --project CLIENT/tests/Vaultee.E2E.Tests -c Release -- --check-data
+Remove-Item Env:VAULTEE_E2E_SEED
+~~~
+
+Run software-only randomized transfer and validation campaigns:
+
+~~~powershell
+$env:VAULTEE_TEST_FILTER = 'portable/,randomized/'
+$env:VAULTEE_E2E_MODE = 'extended' # omit for full; portable campaign accepts full/extended
+dotnet run --project CLIENT/tests/Vaultee.Core.Tests -c Release
+Remove-Item Env:VAULTEE_TEST_FILTER
+Remove-Item Env:VAULTEE_E2E_MODE
+~~~
+
+| Addition | Assertions | Execution status (2026-12-03) |
+| --- | --- | --- |
+| Randomized portable transfers, both secret kinds | Empty, single and 3–8 record datasets; exact sealed-record preservation and opened contents; wrong PIN/secret/signer; empty, truncated, bit-flipped, appended and unsupported-version files | Passed full on .NET 8 and 10; ten-dataset extended campaign passed on .NET 10 |
+| Randomized validation | 100 generated PIN/tag/CSV datasets (1,000 in extended mode); quoted Unicode, multiline and delimiter roundtrips; duplicate detection; every generator class combination; UTF-8 password-size boundaries | Passed on .NET 8 and 10 |
+| E2E fixture initialization | Stable named streams, eight distinct valid PIN roles, complete record routing | Passed with seeds 20261203 and -1234 |
+| Standard/portable import and fresh restore | Copy and compare both original passwords and note contents after restarting the application | Built; interactive TPM execution pending |
+| Rotation and renewal | Original secret contents still accessible after restart | Built; interactive TPM execution pending |
+| Seven new transfer-failure E2E cases | Five archive-corruption categories, wrong export password, secret cancellation; protected live vault byte-identical and contents accessible after restart | Built; interactive TPM execution pending |
+| Seven new validation E2E cases | Empty/whitespace names, export-password lengths 0/1/11, partial PIN cancellation | Built; interactive TPM execution pending |
+
+These additions do not certify the entire proposed coverage matrix. Remaining work includes independently isolated E2E fixtures, randomized UI operation sequences, complete per-policy/menu validation, stronger report-content checks, every late cancellation/rollback boundary, exhaustive field-boundary UI coverage, and test-owned TPM/certificate resource tracking. Physical PKI-card behavior remains excluded from this E2E suite. Core/controller tests continue to cover many of these boundaries separately; use their actual execution results rather than treating them as desktop E2E results.
+
+Validation on 2026-12-03: the full .NET 10 Core run passed 206 tests with no skips; the unattended .NET 8 Windows run passed 137, skipped 102 opt-in cases, and failed none. Solution builds passed on .NET 8 and .NET 10 (the latter uses the existing CI `WarningsNotAsErrors=SYSLIB0057` setting). These results do not include an interactive E2E run.
 
 The .NET 8 and .NET 10 targets each built with zero warnings or errors, passed all 131 Core tests, and produced a single Windows x64 executable. Both targets passed the public-certificate loader test, including rejection of a private-key bundle. The signing script selected and reported the requested target in simulated signing runs. The .NET 8 interactive Windows rerun passed 105 tests with three opt-in skips after a clipboard expiry timeout in the first run. The .NET 10 unattended Windows run passed 62 tests with 46 skips.
