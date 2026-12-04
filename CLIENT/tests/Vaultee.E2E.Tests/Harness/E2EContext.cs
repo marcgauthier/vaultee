@@ -39,6 +39,11 @@ internal static class E2EContext
     // Captured from the recovery sheet during enrollment.
     public static string RecoveryPhrase = "";
 
+    // Signer thumbprint of the vault enrolled by this run, found by
+    // diffing the user store around enrollment. The settings file may
+    // not exist yet when nothing saved preferences.
+    public static string EnrolledSignerThumbprint = "";
+
     // Replaced if the rotate-phrase scenario runs.
     public static string CurrentPhrase => RotatedPhrase != "" ? RotatedPhrase : RecoveryPhrase;
     public static string RotatedPhrase = "";

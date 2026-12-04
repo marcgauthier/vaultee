@@ -49,8 +49,7 @@ internal static class PolicyTests
             var main = VaultFlows.MainWindow();
             UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
             var choice = UiQuery.FindWindow("Portable export", Step);
-            var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
-            UiQuery.Click(radio);
+            UiQuery.ClickRadioButton(choice, "My own password", Step);
             UiQuery.ClickUntilClosed(choice, "OK", Step);
             VaultFlows.NativeFileDialog("Save As", System.IO.Path.Combine(E2EContext.TempRoot, "e2e-floor.vaultee"), save: true);
             var password = UiQuery.FindWindow("Export password", Step);

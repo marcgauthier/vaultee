@@ -20,8 +20,7 @@ internal static class EnrollmentTests
     {
         AppDriver.Launch();
         var first = UiQuery.FindWindow(FirstRun, UiQuery.DefaultTimeout);
-        var tpm = UiQuery.Find(first, "TPM-backed private store", ControlType.RadioButton, UiQuery.DefaultTimeout);
-        UiQuery.Click(tpm);
+        UiQuery.ClickRadioButton(first, "TPM-backed private store", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(first, "Restore from backup…", UiQuery.DefaultTimeout);
         var certs = UiQuery.FindWindow("Optional recovery card", UiQuery.DefaultTimeout);
         UiQuery.ClickUntilClosed(certs, "Cancel", UiQuery.DefaultTimeout);
@@ -35,8 +34,7 @@ internal static class EnrollmentTests
     {
         AppDriver.Launch();
         var first = UiQuery.FindWindow(FirstRun, UiQuery.DefaultTimeout);
-        var tpm = UiQuery.Find(first, "TPM-backed private store", ControlType.RadioButton, UiQuery.DefaultTimeout);
-        UiQuery.Click(tpm);
+        UiQuery.ClickRadioButton(first, "TPM-backed private store", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(first, "Create vault", UiQuery.DefaultTimeout);
         var certs = UiQuery.FindWindow("Optional recovery card", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(certs, "Continue", UiQuery.DefaultTimeout);
@@ -51,10 +49,10 @@ internal static class EnrollmentTests
 
     private static void CreateTpmVault()
     {
+        var before = StoreThumbprints();
         AppDriver.Launch();
         var first = UiQuery.FindWindow(FirstRun, UiQuery.DefaultTimeout);
-        var tpm = UiQuery.Find(first, "TPM-backed private store", ControlType.RadioButton, UiQuery.DefaultTimeout);
-        UiQuery.Click(tpm);
+        UiQuery.ClickRadioButton(first, "TPM-backed private store", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(first, "Create vault", UiQuery.DefaultTimeout);
         var certs = UiQuery.FindWindow("Optional recovery card", UiQuery.DefaultTimeout);
         UiQuery.ClickButton(certs, "Continue", UiQuery.DefaultTimeout);
@@ -67,6 +65,21 @@ internal static class EnrollmentTests
         E2EContext.RecoveryPhrase = phrase;
         VaultFlows.CloseRecoverySheet(sheet);
         VaultFlows.MainWindow();
+        var added = StoreThumbprints().Except(before, StringComparer.OrdinalIgnoreCase).ToList();
+        Assert.Equal(1, added.Count);
+        E2EContext.EnrolledSignerThumbprint = added[0];
+    }
+
+    private static HashSet<string> StoreThumbprints()
+    {
+        using var store = new System.Security.Cryptography.X509Certificates.X509Store(
+            System.Security.Cryptography.X509Certificates.StoreName.My,
+            System.Security.Cryptography.X509Certificates.StoreLocation.CurrentUser);
+        store.Open(System.Security.Cryptography.X509Certificates.OpenFlags.ReadOnly);
+        return store.Certificates
+            .OfType<System.Security.Cryptography.X509Certificates.X509Certificate2>()
+            .Select(c => c.Thumbprint)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private static void CloseFirstRun(AutomationElement first)

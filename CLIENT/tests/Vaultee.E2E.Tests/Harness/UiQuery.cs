@@ -430,6 +430,26 @@ internal static class UiQuery
         Thread.Sleep(150);
     }
 
+    // Clicks a radio button and verifies it actually selected, retrying
+    // while the deadline lasts: a click swallowed by a layout shift or
+    // focus race must not silently run the test down the default path.
+    public static void ClickRadioButton(AutomationElement root, string name, TimeSpan timeout)
+    {
+        DateTime deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            var radio = Find(root, name, ControlType.RadioButton, TimeSpan.FromSeconds(5));
+            var select = (SelectionItemPattern)radio.GetCurrentPattern(SelectionItemPattern.Pattern);
+            if (select.Current.IsSelected)
+                return;
+            WaitEnabled(radio, TimeSpan.FromSeconds(5));
+            AssertFocus(radio);
+            Click(radio);
+            Thread.Sleep(400);
+        }
+        throw Fail($"Radio button '{name}' did not select.", root);
+    }
+
     // Sets a ListView row checkbox through its toggle pattern: the glyph
     // is too small to hit reliably with the mouse at any DPI.
     public static void SetRowChecked(AutomationElement row, bool check)

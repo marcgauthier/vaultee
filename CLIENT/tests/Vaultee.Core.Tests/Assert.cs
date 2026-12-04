@@ -133,7 +133,8 @@ public static class TestRunner
         int passed = 0;
         int skipped = 0;
         string? filter = Environment.GetEnvironmentVariable("VAULTEE_TEST_FILTER");
-        var selected = Tests.Where(t => string.IsNullOrEmpty(filter) || t.Name.Contains(filter, StringComparison.OrdinalIgnoreCase)).ToList();
+        string[] terms = (filter ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var selected = Tests.Where(t => terms.Length == 0 || terms.Any(term => t.Name.Contains(term, StringComparison.OrdinalIgnoreCase))).ToList();
         if (selected.Count == 0)
         {
             Console.WriteLine("No tests match VAULTEE_TEST_FILTER.");

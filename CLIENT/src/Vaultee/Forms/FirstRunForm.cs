@@ -140,6 +140,13 @@ public sealed class FirstRunForm : Form
                         return;
                     hardware = controller.RequireCardEnrollment();
                 }
+                // Resealing records to the new enrollment prompts for each
+                // record PIN; without a prompt delegate the import fails.
+                controller.PinPrompt = name =>
+                {
+                    using var pinDlg = new PinDialog(PinDialogMode.Access, name);
+                    return pinDlg.ShowDialog(this) == DialogResult.OK ? pinDlg.TakeResult() : null;
+                };
                 try
                 {
                     if (!MainForm.ImportVaultFresh(this, controller, hardware))
@@ -154,6 +161,10 @@ public sealed class FirstRunForm : Form
                     if (isTpm)
                         controller.DiscardTpmEnrollment(hardware);
                     throw;
+                }
+                finally
+                {
+                    controller.PinPrompt = null;
                 }
                 DialogResult = DialogResult.OK;
                 Close();
@@ -183,10 +194,22 @@ public sealed class FirstRunForm : Form
         });
         Button("Restore from backup…", () =>
         {
-            if (MainForm.ImportVault(this, controller))
+            controller.PinPrompt = name =>
             {
-                DialogResult = DialogResult.OK;
-                Close();
+                using var pinDlg = new PinDialog(PinDialogMode.Access, name);
+                return pinDlg.ShowDialog(this) == DialogResult.OK ? pinDlg.TakeResult() : null;
+            };
+            try
+            {
+                if (MainForm.ImportVault(this, controller))
+                {
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+            }
+            finally
+            {
+                controller.PinPrompt = null;
             }
         });
     }

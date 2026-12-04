@@ -17,12 +17,20 @@ public sealed class PortableExportChoiceForm : Form
         Text = "Portable export";
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(520, 410);
+        // Auto-size: label text scales with DPI while MaximumSize wrap
+        // widths are raw pixels, so fixed heights clip the action row
+        // above 100%. Grow to fit the content at any DPI.
+        AutoSize = true;
+        AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        MinimumSize = new Size(560, 0);
         MinimizeBox = false;
         MaximizeBox = false;
 
         var grid = new TableLayoutPanel
         {
-            Dock = DockStyle.Fill,
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            AutoSizeMode = AutoSizeMode.GrowAndShrink,
             ColumnCount = 1,
             Padding = new Padding(24, 12, 24, 20),
         };

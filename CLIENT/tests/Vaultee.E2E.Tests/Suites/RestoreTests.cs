@@ -3,10 +3,13 @@ using Vaultee.E2E.Tests.Harness;
 
 namespace Vaultee.E2E.Tests.Suites;
 
-// First-run disaster recovery: wipe the vault, then restore a standard
-// export through the fresh-enrollment path with real typing, including
-// the independently trusted .cer signer pick. Runs second to last: it
-// re-enrolls the TPM identity, so only revocation runs after it.
+// First-run disaster recovery: wipe the vault, then restore a portable
+// TPM export through the fresh-enrollment path with real typing,
+// including the independently trusted .cer signer pick. A standard
+// export cannot work here: it is sealed to the wiped TPM key, and the
+// manual requires the portable export for cardless TPM vaults. Runs
+// second to last: it re-enrolls the TPM identity, so only revocation
+// runs after it.
 internal static class RestoreTests
 {
     private static readonly TimeSpan Step = UiQuery.DefaultTimeout;
@@ -23,19 +26,22 @@ internal static class RestoreTests
         var main = VaultFlows.MainWindow();
         if (File.Exists(archive))
             File.Delete(archive);
-        UiQuery.MenuClick(main, "File", "Export encrypted vault…");
+        UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
+        var choice = UiQuery.FindWindow("Portable export", Step);
+        UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", archive, save: true);
-        Thread.Sleep(1500);
+        var sheet = UiQuery.FindWindow("Portable export code", UiQuery.SlowTimeout);
+        string code = VaultFlows.ReadRecoverySheet(sheet);
+        Assert.Equal(12, code.Split(' ').Length);
+        VaultFlows.CloseRecoverySheet(sheet);
         Assert.True(File.Exists(archive), "Restore snapshot was not written.");
-        IReadOnlyList<string> cers = ExportTpmSignerCers();
-        Assert.True(cers.Count != 0, "No TPM platform certificate found.");
+        string cer = ExportSignerCerByThumbprint();
 
         AppDriver.Stop();
         Directory.Delete(ProfileGuard.VaultDirectory, recursive: true);
         AppDriver.Launch();
         var first = UiQuery.FindWindow("Vaultee — create or import a local vault", Step);
-        var tpm = UiQuery.Find(first, "TPM-backed private store", System.Windows.Automation.ControlType.RadioButton, Step);
-        UiQuery.Click(tpm);
+        UiQuery.ClickRadioButton(first, "TPM-backed private store", Step);
         UiQuery.ClickButton(first, "Restore from backup…", Step);
         var certs = UiQuery.FindWindow("Optional recovery card", Step);
         UiQuery.ClickButton(certs, "Continue", Step);
@@ -45,83 +51,58 @@ internal static class RestoreTests
         VaultFlows.NativeFileDialog("Open", archive, save: false);
         VaultFlows.TryAnswerMessage("Confirm archive PQ key", "Yes", TimeSpan.FromSeconds(5));
         VaultFlows.AnswerMessage("Choose archive signing certificate", "No");
-        Thread.Sleep(3000);
-        foreach (System.Windows.Automation.AutomationElement window in UiQuery.Desktop.FindAll(
-            System.Windows.Automation.TreeScope.Children,
-            new System.Windows.Automation.PropertyCondition(
-                System.Windows.Automation.AutomationElement.ControlTypeProperty,
-                System.Windows.Automation.ControlType.Window)))
-        {
-            try
-            {
-                Console.WriteLine($"SNAPSHOT Window '{window.Current.Name}' class '{window.Current.ClassName}'");
-            }
-            catch (System.Windows.Automation.ElementNotAvailableException)
-            {
-            }
-        }
-        // Try platform certificates newest-first until the archive
-        // accepts one as its signer; dismiss rejections and continue.
-        bool accepted = false;
-        foreach (string cer in cers)
-        {
-            VaultFlows.NativeFileDialog("Select the independently trusted source signing certificate", cer, save: false);
-            Thread.Sleep(1500);
-            if (UiQuery.TryFindWindow("Vault master required") is not null)
-            {
-                accepted = true;
-                break;
-            }
-            NativeInput.Key(NativeInput.VK_ESCAPE);
-            Thread.Sleep(800);
-        }
-        Assert.True(accepted, "No TPM certificate was accepted as the archive signer.");
+        VaultFlows.NativeFileDialog("Select the independently trusted source signing certificate", cer, save: false);
+        var secret = UiQuery.FindWindow("Vault master required", Step);
+        UiQuery.TypeInto(secret, "Export code", code, Step);
+        UiQuery.ClickUntilClosed(secret, "OK", Step);
         var phrase = UiQuery.FindWindow("Vault master required", Step);
         UiQuery.TypeInto(phrase, "Recovery phrase", E2EContext.CurrentPhrase, Step);
         UiQuery.ClickUntilClosed(phrase, "OK", Step);
         VaultFlows.AnswerMessage("Import vault", "OK");
         VaultFlows.PumpRecordPins(E2EContext.RecordPins, TimeSpan.FromSeconds(8));
         if (!UiQuery.WaitClosed(first, UiQuery.SlowTimeout))
-            throw new InvalidOperationException("First-run restore did not finish.");
+        {
+            UiShots.Capture(first, "restore-stuck");
+            throw UiQuery.Fail("First-run restore did not finish.", first);
+        }
         Thread.Sleep(1000);
         var live = VaultFlows.MainWindow();
         Assert.True(VaultFlows.HasListItem(live, E2EContext.RecordNameA), "Record A missing after restore.");
         Assert.True(VaultFlows.HasListItem(live, E2EContext.NoteListName), "Note missing after restore.");
     }
 
-    // Exports Platform-Crypto-Provider certificates with private keys,
-    // newest first, as independently-trusted-signer candidates.
-    private static IReadOnlyList<string> ExportTpmSignerCers()
+    // Exports the vault's actual signing certificate, located by the
+    // thumbprint captured at enrollment, falling back to the settings
+    // file when enrollment was filtered out of the run.
+    private static string ExportSignerCerByThumbprint()
     {
-        var found = new List<(DateTime NotBefore, byte[] Raw)>();
-        using (var store = new X509Store(StoreName.My, StoreLocation.CurrentUser))
+        string? want = E2EContext.EnrolledSignerThumbprint;
+        if (string.IsNullOrWhiteSpace(want))
         {
-            store.Open(OpenFlags.ReadOnly);
-            foreach (var cert in store.Certificates)
+            using var settings = System.Text.Json.JsonDocument.Parse(
+                File.ReadAllText(Path.Combine(ProfileGuard.VaultDirectory, "local-settings.json")));
+            want = settings.RootElement.TryGetProperty("SignThumbprint", out var element)
+                ? element.GetString() : null;
+        }
+        if (string.IsNullOrWhiteSpace(want))
+            throw new InvalidOperationException("Live vault has no signing thumbprint.");
+        using var store = new X509Store(StoreName.My, StoreLocation.CurrentUser);
+        store.Open(OpenFlags.ReadOnly);
+        foreach (var cert in store.Certificates)
+        {
+            try
             {
-                try
-                {
-                    if (!cert.HasPrivateKey)
-                        continue;
-                    using var key = cert.GetRSAPrivateKey() as System.Security.Cryptography.RSACng;
-                    if (key?.Key.Provider?.Provider != "Microsoft Platform Crypto Provider")
-                        continue;
-                    found.Add((cert.NotBefore, cert.RawData));
-                }
-                finally
-                {
-                    cert.Dispose();
-                }
+                if (!string.Equals(cert.Thumbprint, want, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                string cer = Path.Combine(E2EContext.TempRoot, "e2e-signer.cer");
+                File.WriteAllBytes(cer, cert.RawData);
+                return cer;
+            }
+            finally
+            {
+                cert.Dispose();
             }
         }
-        var paths = new List<string>();
-        int index = 0;
-        foreach (var (_, raw) in found.OrderByDescending(c => c.NotBefore).Take(8))
-        {
-            string cer = Path.Combine(E2EContext.TempRoot, $"e2e-signer-{index++}.cer");
-            File.WriteAllBytes(cer, raw);
-            paths.Add(cer);
-        }
-        return paths;
+        throw new InvalidOperationException("Signing certificate not found in the user store.");
     }
 }

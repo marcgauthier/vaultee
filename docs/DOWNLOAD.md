@@ -12,14 +12,16 @@ Vaultee is distributed as a standalone, framework-dependent single-file Windows 
 
 ## Prebuilt Windows Binaries (`v1.0.0`)
 
+Published 2026-12-04 00:56 UTC from the `main` branch (unsigned development binaries; signed releases additionally carry an Azure Artifact Signing signature).
+
 ### .NET 10 (Recommended)
 
 Requires the [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0).
 
 | Architecture | File | Direct Download | SHA-256 |
 | --- | --- | --- | --- |
-| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net10-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-x64.exe) | `D36F68B2F3C2413DF8CEB87095C66604D5E3228F23B27EFB4A3F8BE0BEAC67F0` |
-| **Windows ARM64** | `Vaultee-net10-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-arm64.exe) | `70C0162A5C44D0102050430A21620F52D6B72B4EC1DDF895E1B86B4F9FE24F7F` |
+| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net10-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-x64.exe) | `0885D8AB28E6CDCC9BCBE0B4684DF48428C0266BA3A94013BCAA3B18BE1F5270` |
+| **Windows ARM64** | `Vaultee-net10-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net10-win-arm64.exe) | `B30AC0302D67E12211C89A1CA658E403B92376D2F7A50321546D46E967794746` |
 
 ### .NET 8 (Compatibility)
 
@@ -27,8 +29,8 @@ Requires the [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/download/dotn
 
 | Architecture | File | Direct Download | SHA-256 |
 | --- | --- | --- | --- |
-| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net8-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-x64.exe) | `1AAFDA01C61456CA4C916C6B7BED120AA7FCC07C37235291ACF068977D22B38B` |
-| **Windows ARM64** | `Vaultee-net8-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-arm64.exe) | `CAF0C34B4E241D1BDA0DB2922D1AA425367C294D3D9DFF828C31DBE95188B3AE` |
+| **Windows x64** (Intel / AMD 64-bit) | `Vaultee-net8-win-x64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-x64.exe) | `6DE1CB32BDA61A619C57BE1308062657EEA7356EDBF6207287089C7680355EFC` |
+| **Windows ARM64** | `Vaultee-net8-win-arm64.exe` | [Download](https://github.com/marcgauthier/vaultee/raw/main/build/Vaultee-net8-win-arm64.exe) | `BBC0AE457DBF30C26CAEDAE87EB6DA1162AE38B7CDEBB4A1593273956CA44FBB` |
 
 ---
 

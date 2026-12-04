@@ -26,6 +26,7 @@ internal static class PortableTests
             File.Delete(E2EContext.PortableCodeFile);
         UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
         var choice = UiQuery.FindWindow("Portable export", Step);
+        UiShots.Capture(choice, "portable-choice");
         UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", E2EContext.PortableCodeFile, save: true);
         var sheet = UiQuery.FindWindow("Portable export code", UiQuery.SlowTimeout);
@@ -66,8 +67,7 @@ internal static class PortableTests
             File.Delete(E2EContext.PortablePasswordFile);
         UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
         var choice = UiQuery.FindWindow("Portable export", Step);
-        var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
-        UiQuery.Click(radio);
+        UiQuery.ClickRadioButton(choice, "My own password", Step);
         UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", E2EContext.PortablePasswordFile, save: true);
         var password = UiQuery.FindWindow("Export password", Step);
@@ -106,8 +106,7 @@ internal static class PortableTests
         string rejected = Path.Combine(E2EContext.TempRoot, "e2e-rejected.vaultee");
         UiQuery.MenuClick(main, "File", "Export portable vault (TPM)…");
         var choice = UiQuery.FindWindow("Portable export", Step);
-        var radio = UiQuery.Find(choice, "My own password", System.Windows.Automation.ControlType.RadioButton, Step);
-        UiQuery.Click(radio);
+        UiQuery.ClickRadioButton(choice, "My own password", Step);
         UiQuery.ClickUntilClosed(choice, "OK", Step);
         VaultFlows.NativeFileDialog("Save As", rejected, save: true);
         var password = UiQuery.FindWindow("Export password", Step);
